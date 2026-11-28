@@ -176,6 +176,8 @@ export default async (req, context, deps = {}) => {
       if (action === "quiz-responses") return json(await listQuizResponses(url));
       if (action === "quiz-programs") return json(await listQuizPrograms());
       if (action === "referrals") return json(await listReferrals(url));
+      if (action === "email-metrics") return await applyGet("email-metrics", { since: url.searchParams.get("since") || "", until: url.searchParams.get("until") || "" });
+      if (action === "email-history") return await applyGet("email-history", { id: url.searchParams.get("id") || "" });
       if (action === "terms") return json(await termsGet());
       if (action === "terms-version") return json(await termsVersion(url.searchParams.get("v")));
       return json({ error: "Unknown action" }, 400);
@@ -421,7 +423,18 @@ export function reminderSummary(rem) {
     stopped: rem.stopped || null,
     closedAt: rem.closedAt || null,
     lastError: rem.lastError || null,
+    start: startReminderSummary(rem.start),
   };
+}
+
+/** "Finish your application" emails (started, full application not sent). Pure (tested). */
+export function startReminderSummary(s) {
+  if (!s || typeof s !== "object") return { sent: [], count: 0 };
+  const sent = Object.entries(s.sent || {})
+    .filter(([, v]) => v && !v.pending)
+    .map(([stage, v]) => ({ stage: Number(stage), at: v.at, to: v.to || [], hubspot: v.hubspot || null }))
+    .sort((a, b) => a.stage - b.stage);
+  return { sent, count: sent.length, closedAt: s.closedAt || null, lastError: s.lastError || null };
 }
 
 async function getApplication(id) {
@@ -434,6 +447,17 @@ async function getApplication(id) {
 
 function applySite() {
   return (process.env.APPLY_SITE_URL || "").replace(/\/+$/, "") || null;
+}
+
+/** Read-only GET from pd-apply's service API (email metrics, an applicant's emails). */
+async function applyGet(route, params) {
+  const site = applySite();
+  if (!site || !process.env.APPLY_SERVICE_KEY) return json({ error: "Set APPLY_SITE_URL and APPLY_SERVICE_KEY on the dashboard site." }, 500);
+  const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v));
+  const r = await fetch(`${site}/api/service/${route}${qs.toString() ? `?${qs}` : ""}`, { headers: { "x-apply-key": process.env.APPLY_SERVICE_KEY } });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) return json({ error: data.error || `pd-apply returned ${r.status}` }, 502);
+  return json(data);
 }
 
 async function resync({ id }) {
@@ -506,11 +530,28 @@ async function withdraw({ id, withdrawn, reason }, user) {
       return json({ application: summary(rows[0]), withdraw: (await out.json()) });
     }
   }
+  // Restoring forgets the "deal closed" record so withdrawing again closes it again.
+  // (The deal itself stays closed in HubSpot — move it back there if needed.)
   const rows = await db().query(
     `UPDATE applications SET status = CASE WHEN $2 THEN 'withdrawn'
         WHEN paid_at IS NOT NULL THEN 'paid' WHEN interview_at IS NOT NULL THEN 'interview' WHEN step2_at IS NOT NULL THEN 'step2' ELSE 'step1' END,
+      sync = CASE WHEN $2 THEN sync ELSE COALESCE(sync, '{}'::jsonb) - 'hsLost' END,
       updated_at = now() WHERE id = $1 RETURNING ${LIST_COLS}`, [id, !!withdrawn]);
   if (!rows[0]) return json({ error: "Not found" }, 404);
+  // Close the HubSpot deal (Closed Lost) now rather than at pd-apply's next hourly run.
+  // Best effort: if this fails, the hourly run does it.
+  if (withdrawn && applySite() && process.env.APPLY_SERVICE_KEY) {
+    try {
+      const r = await fetch(`${applySite()}/api/service/close-withdrawn`, {
+        method: "POST", headers: { "Content-Type": "application/json", "x-apply-key": process.env.APPLY_SERVICE_KEY }, body: JSON.stringify({ id }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (r.ok) {
+        const [fresh] = await db().query(`SELECT ${LIST_COLS} FROM applications WHERE id = $1`, [id]);
+        return json({ application: summary(fresh || rows[0]), deal: data.result || null });
+      }
+    } catch { /* hourly run will close it */ }
+  }
   return json({ application: summary(rows[0]) });
 }
 

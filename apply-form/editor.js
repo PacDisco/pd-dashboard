@@ -10,7 +10,7 @@ import {
   renderStep, FORM_CSS, FIELD_TYPES, OPS, allFields, fieldByKey, lintSchema, nextQid, optionsFor, esc,
 } from '/apply-form/form-kit.mjs';
 import {
-  termsToHtml, DEFAULT_FEE_POLICY, DEFAULT_WIRE_DETAILS, DEFAULT_WIRE_NOTE, DEFAULT_INSURANCE, DEFAULT_FLIGHTS_NOTE, DEFAULT_EMAILS, EMAIL_PLACEHOLDERS, FEE_REMINDER_DAYS, FEE_CLOSE_DAYS,
+  termsToHtml, DEFAULT_FEE_POLICY, DEFAULT_WIRE_DETAILS, DEFAULT_WIRE_NOTE, DEFAULT_INSURANCE, DEFAULT_FLIGHTS_NOTE, DEFAULT_EMAILS, EMAIL_PLACEHOLDERS, FEE_REMINDER_DAYS, FEE_CLOSE_DAYS, START_REMINDER_HOURS, START_CLOSE_DAYS,
   DEFAULT_ADVISOR_URL, DEFAULT_ADVISOR_TEXT,
 } from '/apply-form/terms-kit.mjs';
 
@@ -25,6 +25,7 @@ const S = {
   tab: 'fields', step: 'step1', sel: null, hubspot: null,
   saveTimer: null, saving: false, dirty: false, saveError: null,
   apps: { status: '', q: '', list: [], counts: {} },
+  emails: { range: '30' },
   terms: null, // { title, draft, live, versions, dirty, saving, timer }
 };
 
@@ -181,6 +182,7 @@ function render() {
   if (S.tab === 'settings') return renderSettings();
   if (S.tab === 'apps') return renderApps();
   if (S.tab === 'terms') return renderTerms();
+  if (S.tab === 'emails') return renderEmails();
 }
 
 // ── tab: fields ─────────────────────────────────────────────────────────────
@@ -642,6 +644,9 @@ function renderSettings() {
       <div class="field"><label for="em-fc-body">Message</label><textarea id="em-fc-body" rows="14" placeholder="${esc(DEFAULT_EMAILS.feeConfirmation.body)}">${esc(st.emails?.feeConfirmation?.body || '')}</textarea>
       <span class="help">Leave empty to use the default shown. Placeholders: ${EMAIL_PLACEHOLDERS.feeConfirmation.map((k) => `<code>{${k}}</code>`).join(' ')}. Formatting: <code>**bold**</code>, <code>- bullet</code>, blank line between paragraphs.</span>
       <button class="btn btn--sm" type="button" id="em-fc-default" style="margin-top:6px">Start from the default</button></div></div>
+    <div class="panel"><h2 class="serif">Reminders: application started, not finished</h2><p class="sub">For students who completed step 1 but haven't sent the full application. Sent to the student, from admissions@, ${START_REMINDER_HOURS.map((h) => (h < 24 ? `${h} hours` : `${h / 24} days`)).join(', ').replace(/, ([^,]+)$/, ' and $1')} after they started, each with a personal link back to their application. <code>{startLine}</code> is the departure's real start date (from its HubSpot program record) and <code>{planLine}</code> the date to finish by to keep monthly or two-instalment payments — each is left out when the date isn't known or has passed, so the emails never claim a deadline that isn't true. They stop as soon as the full application is in, or the application is withdrawn; <em>Stop reminders</em> on an application stops these too. After ${START_CLOSE_DAYS} days they stop (the student can still finish). Opens, clicks and how many finished are on the <em>Emails</em> tab.</p>
+      <label class="check"><input type="checkbox" id="sr-on"${st.startReminders?.enabled !== false ? ' checked' : ''}><span>Send these emails <span class="help">— applies once published; switching on only emails students who started in the last ${START_CLOSE_DAYS} days, one email each</span></span></label>
+      ${[1, 2, 3, 4].map((n) => { const h = START_REMINDER_HOURS[n - 1]; return emailEditor(st, `startReminder${n}`, `Email ${n} — ${h < 24 ? `${h} hours` : `day ${h / 24}`}`); }).join('')}</div>
     <div class="panel"><h2 class="serif">Reminders: application fee not paid</h2><p class="sub">For applicants who finished the full application but haven't paid the fee. Sent to the student and every parent/guardian, from admissions@, ${FEE_REMINDER_DAYS.map((d) => `${d}`).join(', ').replace(/, (\d+)$/, ' and $1')} days after the application was completed. Each has a personal link back to their application. Reminders stop as soon as the fee is paid or the application is withdrawn, and admissions can stop them for one applicant from the Applications tab. After ${FEE_CLOSE_DAYS} days an unpaid application is marked <em>Closed</em> (they can still pay).</p>
       <label class="check"><input type="checkbox" id="rm-on"${st.feeReminders?.enabled ? ' checked' : ''}><span>Send reminders <span class="help" id="rm-since">${st.feeReminders?.enabled && st.feeReminders?.since ? `— for applications completed since ${esc(new Date(st.feeReminders.since).toLocaleString())}` : '— only applications completed after you switch this on (and Publish) get them'}</span></span></label>
       ${[1, 2, 3, 4].map((n) => emailEditor(st, `feeReminder${n}`, `Reminder ${n} — day ${FEE_REMINDER_DAYS[n - 1]}`)).join('')}</div>
@@ -739,6 +744,7 @@ function renderSettings() {
   $('#wire-on')?.addEventListener('change', (e) => { st.wire = { ...(st.wire || {}), enabled: e.target.checked }; changed({ rerender: false }); });
   [['#wire-details', 'details'], ['#wire-note', 'note']].forEach(([sel, k]) => $(sel)?.addEventListener('input', (e) => { st.wire = { ...(st.wire || {}) }; if (e.target.value.trim()) st.wire[k] = e.target.value; else delete st.wire[k]; changed({ rerender: false }); }));
   $('#ac-hold')?.addEventListener('input', (e) => { const n = Math.round(Number(e.target.value)); st.acceptance = { ...(st.acceptance || {}) }; if (n >= 1 && n <= 60) st.acceptance.holdDays = n; else delete st.acceptance.holdDays; changed({ rerender: false }); });
+  $('#sr-on').addEventListener('change', (e) => { st.startReminders = { ...(st.startReminders || {}), enabled: e.target.checked }; changed({ rerender: false }); });
   $('#rm-on').addEventListener('change', (e) => {
     st.feeReminders = st.feeReminders || {};
     st.feeReminders.enabled = e.target.checked;
@@ -915,6 +921,13 @@ function decisionChip(r) {
 function reminderChip(r) {
   const m = r.reminders || {};
   if (r.paidAt || r.status === 'withdrawn') return '';
+  if (!r.step2At) {
+    const s = m.start || {};
+    if (m.stopped) return '<span class="chip">Reminders stopped</span>';
+    if (s.closedAt) return '<span class="chip">Not finished — emails ended</span>';
+    if (s.count) return `<span class="chip chip--info" title="${esc(s.sent.map((x) => `Email ${x.stage}: ${new Date(x.at).toLocaleDateString()}`).join('\n'))}">Finish email ${s.sent[s.sent.length - 1].stage}/4 sent</span>`;
+    return '';
+  }
   if (m.closedAt) return '<span class="chip chip--bad">Closed — unpaid</span>';
   if (m.stopped) return '<span class="chip">Reminders stopped</span>';
   if (m.count) return `<span class="chip chip--info" title="${esc(m.sent.map((x) => `Reminder ${x.stage}: ${new Date(x.at).toLocaleDateString()}`).join('\n'))}">Reminder ${m.sent[m.sent.length - 1].stage}/4 sent</span>`;
@@ -953,6 +966,70 @@ async function renderApps() {
     tr.addEventListener('click', open);
     tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
   });
+}
+
+// ── tab: emails (opens, clicks, next step) ──────────────────────────────────
+// From pd-apply's own tracking (Gmail SMTP tracks nothing): a pixel for opens,
+// signed redirects for clicks, scanner hits in the first 20 s left out.
+const EMAIL_GROUPS = [
+  { title: 'Finish your application', sub: 'Started (step 1) but the full application not sent. Next step = sent the full application within 7 days of the email.', test: (k) => /^startReminder/.test(k) },
+  { title: 'Application fee reminders', sub: 'Full application in, fee not paid. Next step = paid the fee within 7 days of the email.', test: (k) => /^feeReminder/.test(k) },
+  { title: 'Decisions & enrolment', sub: 'Fee received, accepted / not accepted, place confirmed, deposit reminders.', test: (k) => ['feeConfirmation', 'accepted', 'declined', 'enrolled', 'depositReminder', 'choosePlan', 'savingsEnding', 'payOffEnding', 'wireInstructions', 'insuranceReminder'].includes(k) },
+  { title: 'Payments', sub: 'Instalment notices, receipts and balance reminders.', test: () => true },
+];
+const pctTxt = (v) => (v == null ? '—' : `${v}%`);
+/** A rate as a thin bar on a light track; the exact counts are in the tooltip. */
+function meter(rate, n, d, label) {
+  if (!d) return '<span class="em">—</span>';
+  const w = Math.max(0, Math.min(100, rate || 0));
+  return `<div class="meter" title="${esc(`${label}: ${n} of ${d} (${pctTxt(rate)})`)}"><span class="meter__track"><span class="meter__fill" style="width:${w}%"></span></span><span class="meter__val">${pctTxt(rate)}</span><span class="em meter__n">${n}</span></div>`;
+}
+function sumRows(rows) {
+  const t = rows.reduce((a, r) => ({ sent: a.sent + r.sent, opened: a.opened + r.opened, clicked: a.clicked + r.clicked, next: a.next + (r.nextStep || 0), hasNext: a.hasNext || r.nextStep != null }), { sent: 0, opened: 0, clicked: 0, next: 0, hasNext: false });
+  const p = (n, d) => (d ? Math.round((n / d) * 1000) / 10 : null);
+  return { ...t, openRate: p(t.opened, t.sent), clickRate: p(t.clicked, t.sent), nextRate: t.hasNext ? p(t.next, t.sent) : null };
+}
+
+async function renderEmails() {
+  const e = S.emails;
+  const ranges = [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days'], ['', 'All time']];
+  $('#app').innerHTML = `<div class="page">
+    <div class="filters">${ranges.map(([v, l]) => `<button class="chipbtn" data-range="${v}" aria-pressed="${e.range === v}">${l}</button>`).join('')}</div>
+    <div class="notice" style="margin:0 0 14px"><span>Opens are approximate — Apple Mail loads the tracking image for every email it receives, opened or not, so open rates read high. <strong>Clicks</strong> and <strong>next step</strong> are the reliable numbers. One email goes to the student and parents together, so counts are per email, not per person. Only emails sent since tracking was switched on are counted.</span></div>
+    <div id="em-body" class="loading">Loading…</div></div>`;
+  $$('[data-range]').forEach((b) => b.addEventListener('click', () => { e.range = b.dataset.range; renderEmails(); }));
+  const since = e.range ? new Date(Date.now() - Number(e.range) * 864e5).toISOString().slice(0, 10) : '';
+  let metrics;
+  try { ({ metrics } = await api('GET', { action: 'email-metrics', since })); }
+  catch (err) { $('#em-body').innerHTML = `<div class="notice notice--bad">${esc(err.message)}</div>`; return; }
+  const body = $('#em-body');
+  body.classList.remove('loading');
+  if (!metrics?.length) { body.innerHTML = '<div class="panel">No tracked emails in this period yet.</div>'; return; }
+  const ORDER = Object.keys(EMAIL_NAMES);
+  const left = [...metrics].sort((a, b) => (ORDER.indexOf(a.kind) + 999 * (ORDER.indexOf(a.kind) < 0)) - (ORDER.indexOf(b.kind) + 999 * (ORDER.indexOf(b.kind) < 0)));
+  const groups = [];
+  for (const g of EMAIL_GROUPS) {
+    const rows = left.filter((r) => !r.taken && g.test(r.kind));
+    rows.forEach((r) => { r.taken = true; });
+    if (rows.length) groups.push({ ...g, rows });
+  }
+  body.innerHTML = groups.map((g) => {
+    const t = sumRows(g.rows);
+    const hasNext = g.rows.some((r) => r.nextStep != null);
+    return `<div class="panel"><h2 class="serif">${esc(g.title)}</h2><p class="sub">${esc(g.sub)}</p>
+      <div class="tiles">
+        <div class="tile"><span class="tile__k">Sent</span><span class="tile__v">${t.sent}</span></div>
+        <div class="tile"><span class="tile__k">Opened <span class="em">(approx.)</span></span><span class="tile__v">${pctTxt(t.openRate)}</span></div>
+        <div class="tile"><span class="tile__k">Clicked</span><span class="tile__v">${pctTxt(t.clickRate)}</span></div>
+        ${hasNext ? `<div class="tile tile--key"><span class="tile__k">Took the next step</span><span class="tile__v">${pctTxt(t.nextRate)}</span><span class="em">${t.next} of ${t.sent}</span></div>` : ''}
+      </div>
+      <div style="overflow-x:auto"><table class="grid em-table"><thead><tr><th>Email</th><th class="num">Sent</th><th>Opened</th><th>Clicked</th><th class="num" title="Of those who opened, how many clicked">Click-to-open</th>${hasNext ? '<th>Next step</th>' : ''}<th>Last sent</th></tr></thead><tbody>
+        ${g.rows.map((r) => `<tr><td>${esc(emailName(r.kind))}</td><td class="num">${r.sent}</td>
+          <td>${meter(r.openRate, r.opened, r.sent, 'Opened')}</td><td>${meter(r.clickRate, r.clicked, r.sent, 'Clicked')}</td>
+          <td class="num">${pctTxt(r.clickToOpen)}</td>${hasNext ? `<td>${r.nextStep == null ? '<span class="em">—</span>' : meter(r.nextStepRate, r.nextStep, r.sent, 'Took the next step')}</td>` : ''}
+          <td class="em">${r.lastSent ? new Date(r.lastSent).toLocaleDateString() : ''}</td></tr>`).join('')}
+      </tbody></table></div></div>`;
+  }).join('');
 }
 
 function payStatus(p) {
@@ -1098,6 +1175,44 @@ function decideDialog(app, outcome) {
   });
 }
 
+function startRemindersBlock(app) {
+  if (app.step2At || app.paidAt || app.status === 'withdrawn') return '';
+  const m = app.reminders || {};
+  const s = m.start || { sent: [] };
+  const on = S.draft.settings.startReminders?.enabled !== false;
+  const lines = (s.sent || []).map((x) => `<li>✉️ Email ${x.stage} sent ${new Date(x.at).toLocaleString()}${x.to?.length ? ` to ${esc(x.to.join(', '))}` : ''}${x.hubspot?.error ? ` <span class="em">· ⚠️ not logged in HubSpot: ${esc(x.hubspot.error)}</span>` : x.hubspot?.id ? ' <span class="em">· logged in HubSpot</span>' : ''}</li>`);
+  if (s.lastError) lines.push(`<li>⚠️ Email ${esc(s.lastError.stage)} failed ${new Date(s.lastError.at).toLocaleString()} — ${esc(s.lastError.error)} (retried next hour)</li>`);
+  if (s.closedAt) lines.push(`<li>Emails ended ${new Date(s.closedAt).toLocaleDateString()} — the application was never finished.</li>`);
+  if (m.stopped) lines.push(`<li>Stopped ${new Date(m.stopped.at).toLocaleString()}${m.stopped.by ? ` by ${esc(m.stopped.by)}` : ''}</li>`);
+  const btn = m.stopped
+    ? '<button class="btn btn--sm" id="rem-toggle" data-stop="0">Resume reminders</button>'
+    : '<button class="btn btn--sm" id="rem-toggle" data-stop="1">Stop reminders</button>';
+  return `<div class="panel" style="padding:12px 14px"><strong>"Finish your application" emails</strong> <span class="em">${on ? '' : '(switched off in Fee, interview &amp; text)'}</span>
+    <ul class="sync" style="margin:6px 0">${lines.join('') || '<li class="em">None sent yet.</li>'}</ul>${btn}</div>`;
+}
+
+const EMAIL_NAMES = {
+  startReminder1: 'Finish your application · 1', startReminder2: 'Finish your application · 2', startReminder3: 'Finish your application · 3', startReminder4: 'Finish your application · 4',
+  feeReminder1: 'Fee reminder · 1', feeReminder2: 'Fee reminder · 2', feeReminder3: 'Fee reminder · 3', feeReminder4: 'Fee reminder · 4',
+  feeConfirmation: 'Application fee received', declined: 'Not accepted', accepted: 'Accepted', enrolled: 'Place confirmed',
+  depositReminder: 'Deposit reminder', choosePlan: 'Choose a payment plan', savingsEnding: 'Savings end soon', payOffEnding: 'Pay-off saving ends',
+  paymentUpcoming: 'Payment in 3 days', paymentReceived: 'Payment received', paymentFailed: "Payment didn't go through", balanceReminder: 'Balance due',
+  scheduleUpdated: 'New payment schedule', wireInstructions: 'Bank transfer details', insuranceReminder: 'Travel insurance',
+};
+const emailName = (k) => EMAIL_NAMES[k] || k;
+
+/** The applicant's tracked emails, loaded into #em-hist. */
+async function loadEmailHistory(id) {
+  const box = $('#em-hist');
+  if (!box) return;
+  try {
+    const { emails } = await api('GET', { action: 'email-history', id });
+    if (!emails?.length) { box.innerHTML = '<li class="em">No tracked emails yet.</li>'; return; }
+    box.innerHTML = emails.map((e) => `<li><span>✉️ <strong>${esc(emailName(e.kind))}</strong> <span class="em">${new Date(e.sent_at).toLocaleString()}</span> —
+      ${e.opens ? `opened${e.first_open ? ` ${new Date(e.first_open).toLocaleString()}` : ''}${e.opens > 1 ? ` (${e.opens}×)` : ''}` : '<span class="em">not opened</span>'}${e.clicks ? ` · <strong>clicked</strong>${e.clicked_urls?.length ? ` <span class="em">(${e.clicked_urls.map((u) => esc(u.replace(/^https?:\/\//, '').slice(0, 60))).join(', ')})</span>` : ''}` : ''}</span></li>`).join('');
+  } catch (err) { box.innerHTML = `<li class="em">Couldn't load email activity: ${esc(err.message)}</li>`; }
+}
+
 function remindersBlock(app) {
   if (!app.step2At || app.paidAt || app.status === 'withdrawn') return '';
   const m = app.reminders || { sent: [] };
@@ -1146,16 +1261,19 @@ async function showApplication(id) {
         ${syncRow('alert1', `Admissions alerted${sync.alert1?.to ? ` (${esc(sync.alert1.to.join(', '))})` : ''}`)}${syncRow('alert1Error', 'Admissions alert email')}${syncRow('hsContact', 'HubSpot contact')}${syncRow('hsDeal', 'HubSpot deal created')}${syncRow('hsStep2', `Deal in ${esc(sync.hsStep2?.pipeline || 'PD Applications')}${sync.hsStep2?.stage ? ` / ${esc(sync.hsStep2.stage)}` : ''}`)}${syncRow('hsStep2Error', 'Moving the deal to PD Applications')}${syncRow('hsInterview', 'Interview noted in HubSpot')}${syncRow('interviewNeeded', `Admissions asked to arrange the interview${sync.interviewNeeded?.to ? ` (${esc(sync.interviewNeeded.to.join(', '))})` : ''}`)}${syncRow('interviewNeededError', 'Interview-needed alert')}${syncRow('hsFamily', `Parents linked${sync.hsFamily?.parents ? ` (${sync.hsFamily.parents.map((p) => esc(p.email)).join(', ') || 'none given'})` : ''}`)}${syncRow('hsFamilyError', 'Linking parents')}${syncRow('hsProgram', `Linked to program record${sync.hsProgram?.record ? `: ${esc(sync.hsProgram.record.name)} (${esc(sync.hsProgram.record.season || '')} ${esc(sync.hsProgram.record.year || '')})` : ''}`)}${syncRow('hsProgramError', 'Program record')}
         ${syncRow('hsPaid', `Fee recorded in HubSpot${sync.hsPaid?.pipeline ? ` → ${esc(sync.hsPaid.pipeline)} / ${esc(sync.hsPaid.stage || '')}` : ''}`)}
         ${syncRow('feeEmail', `Fee confirmation emailed${sync.feeEmail?.to ? ` to ${esc(sync.feeEmail.to.join(', '))}` : ''}${sync.feeEmail?.termsVersion ? ` (terms v${esc(sync.feeEmail.termsVersion)})` : ''}`)}${syncRow('feeEmailError', 'Fee confirmation email')}${syncRow('feeEmailLog', `Fee confirmation logged in HubSpot${sync.feeEmailLog?.contacts ? ` (${sync.feeEmailLog.contacts} contact${sync.feeEmailLog.contacts === 1 ? '' : 's'} + deal)` : ''}`)}${syncRow('feeAlert', 'Admissions told the fee was paid')}${syncRow('feeAlertError', 'Fee-paid alert')}
-        ${syncRow('hsError', 'HubSpot')}${syncRow('hsPaidError', 'HubSpot payment update')}${syncRow('hsInterviewError', 'HubSpot interview note')}
+        ${syncRow('hsLost', `Deal closed in HubSpot${sync.hsLost?.stage ? ` → ${esc(sync.hsLost.pipeline || '')} / ${esc(sync.hsLost.stage)}` : sync.hsLost?.skipped ? ` <span class="em">(left alone: ${esc(sync.hsLost.skipped)})</span>` : ''}`)}${syncRow('hsError', 'HubSpot')}${syncRow('hsPaidError', 'HubSpot payment update')}${syncRow('hsInterviewError', 'HubSpot interview note')}
         ${(sync.programChanges || []).map((c) => `<li>🔀 <strong>Switched on the HubSpot deal</strong> ${new Date(c.at).toLocaleDateString()}: ${c.changes.map((x) => `${esc(x.field)} ${esc(x.from || '—')} → <strong>${esc(x.to)}</strong>`).join(', ')}</li>`).join('')}</ul>
       ${decisionBlock(app)}
+      ${startRemindersBlock(app)}
       ${remindersBlock(app)}
+      <div class="panel" style="padding:12px 14px"><strong>Email activity</strong> <span class="em">(opens are approximate — Apple Mail loads every image)</span><ul class="sync" id="em-hist" style="margin:6px 0"><li class="em">Loading…</li></ul></div>
       <div class="acts"><button class="btn btn--sm" id="resync" title="Re-runs the HubSpot / Jotform sync and picks up a program or season switched on the HubSpot deal">Retry sync</button>${portal(app.hubspotDealId)}
         ${app.enrolment?.withdrawn ? '' : `<button class="btn btn--sm ${app.status === 'withdrawn' ? '' : 'btn--danger'}" id="withdraw">${app.status === 'withdrawn' ? 'Restore application' : 'Mark withdrawn'}</button>`}</div>
       <dl class="ans">${groups.join('') || '<dd>No answers.</dd>'}</dl>
       ${app.attribution && Object.keys(app.attribution).length ? `<details><summary class="em">Attribution</summary><pre class="em">${esc(JSON.stringify(app.attribution, null, 2))}</pre></details>` : ''}
     </div>`;
   d.querySelector('[data-x]').onclick = () => d.close();
+  loadEmailHistory(id);
   d.querySelector('#resync').addEventListener('click', async (e) => {
     e.currentTarget.disabled = true; e.currentTarget.textContent = 'Syncing…';
     try { const r = await api('POST', {}, { action: 'resync', id }); const ch = r?.fromDeal?.changed?.[0]; toast(ch?.changes ? `Updated from the HubSpot deal: ${ch.changes.map((x) => `${x.field} → ${x.to}`).join(', ')}.` : 'Sync finished.', ch ? 8000 : 4000); showApplication(id); renderApps(); }

@@ -37,6 +37,18 @@ h1,h2,h3{margin:0;color:var(--ink)}
 .chip--changes{background:var(--warn-bg);color:var(--warn)}
 .chip--bad{background:var(--bad-bg);color:var(--bad)}
 .chip--info{background:var(--soft);color:var(--teal-dk)}
+/* Emails tab: rate meters (one hue, light track) and headline tiles */
+.meter{display:flex;align-items:center;gap:8px;min-width:150px}
+.meter__track{flex:1;height:8px;background:var(--soft);border-radius:4px;overflow:hidden;min-width:70px}
+.meter__fill{display:block;height:100%;background:var(--teal);border-radius:0 4px 4px 0}
+.meter__val{font-variant-numeric:tabular-nums;font-weight:600;color:var(--ink);min-width:44px;text-align:right}
+.meter__n{font-variant-numeric:tabular-nums;min-width:24px}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 14px}
+.tile{display:flex;flex-direction:column;gap:2px;padding:10px 14px;border:1px solid var(--line);border-radius:10px;min-width:130px;background:#fff}
+.tile--key{border-color:var(--teal);background:var(--soft)}
+.tile__k{font-size:12px;color:var(--muted)}
+.tile__v{font-size:24px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums}
+.em-table td.num,.em-table th.num{text-align:right;font-variant-numeric:tabular-nums}
 .field{display:flex;flex-direction:column;gap:5px;margin-bottom:14px}
 .field>label,.field>.lbl{font-size:12px;font-weight:600;color:var(--ink)}
 .field .help{font-size:12px;color:var(--muted)}
@@ -167,6 +179,7 @@ dialog::backdrop{background:rgba(20,30,35,.45)}
   <button role="tab" data-tab="settings" aria-selected="false">Fee, interview &amp; text</button>
   <button role="tab" data-tab="terms" aria-selected="false">Terms</button>
   <button role="tab" data-tab="apps" aria-selected="false">Applications</button>
+  <button role="tab" data-tab="emails" aria-selected="false">Emails</button>
 </nav>
 <div id="notices"></div>
 <main id="app"><div class="loading">Loading…</div></main>
