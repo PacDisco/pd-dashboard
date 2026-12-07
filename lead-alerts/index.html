@@ -61,7 +61,7 @@
   .btn:disabled { opacity: .5; }
 
   .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
-  .tab { flex: 1; background: transparent; border: 1px solid var(--line); color: var(--muted); padding: 8px 6px; border-radius: 999px; cursor: pointer; font-size: 13px; font-weight: 500; }
+  .tab { flex: 1; background: transparent; border: 1px solid var(--line); color: var(--muted); padding: 8px 4px; border-radius: 999px; cursor: pointer; font-size: 13px; font-weight: 500; white-space: nowrap; }
   .tab.on { background: var(--text); color: #111; border-color: var(--text); font-weight: 600; }
   .tab .n { opacity: .7; margin-left: 4px; font-variant-numeric: tabular-nums; }
 
@@ -134,6 +134,28 @@
   .sheet .btns .btn { flex: 1; padding: 12px; }
   .sheet .err { color: #ff8a6b; font-size: 13px; margin: 0 0 10px; }
   button.act { font: inherit; font-size: 11px; }
+
+  /* follow-ups */
+  .chip.followup { background: rgba(255,196,0,.14); color: #ffd25e; }
+  .clock.need { color: #ffd25e; }
+  .next { font-size: 12.5px; color: #c9d0d6; margin-top: 4px; }
+  .next b { color: var(--text); font-weight: 600; }
+  .next.closed { color: var(--muted); }
+  .note { font-size: 13px; color: #c9d0d6; margin: 4px 0 0; white-space: pre-wrap; }
+  .group-h { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 8px 2px 0; }
+  .group-h.late { color: var(--red); }
+  .fu-sec { margin-bottom: 14px; }
+  .fu-sec h3 { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 0 0 8px; }
+  .picks { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pick { background: var(--panel); border: 1px solid var(--line); color: var(--text); padding: 8px 12px; border-radius: 999px; font-size: 13.5px; cursor: pointer; }
+  .pick.on { background: var(--pd-teal); border-color: var(--pd-teal); color: #111; font-weight: 600; }
+  .pick.sug { border-color: var(--pd-teal); }
+  .pick small { display: block; font-size: 11px; opacity: .75; font-weight: 400; }
+  .playbook { font-size: 12.5px; color: var(--pd-teal); margin: 0 0 8px; }
+  .fu-when { display: flex; gap: 8px; margin-top: 8px; }
+  .fu-when input, .fu-note { background: var(--panel); border: 1px solid var(--line); color: var(--text); border-radius: 10px; padding: 10px; font: inherit; font-size: 14px; width: 100%; color-scheme: dark; min-width: 0; }
+  .fu-note { min-height: 64px; resize: vertical; }
+  .linkish { background: none; border: 0; color: var(--muted); text-decoration: underline; padding: 4px 0; cursor: pointer; font-size: 13px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -179,9 +201,10 @@
     </div>
 
     <div class="tabs" role="tablist">
-      <button class="tab on" data-tab="open">To follow up<span class="n" id="nOpen"></span></button>
+      <button class="tab on" data-tab="open">To do<span class="n" id="nOpen"></span></button>
+      <button class="tab" data-tab="followups">Follow-ups<span class="n" id="nFu"></span></button>
       <button class="tab" data-tab="done">Done<span class="n" id="nDone"></span></button>
-      <button class="tab" data-tab="all">All 7 days</button>
+      <button class="tab" data-tab="all">All</button>
     </div>
 
     <div class="list" id="list"></div>
@@ -217,6 +240,35 @@
     </div>
   </div>
 </div>
+<div class="sheet-bg" id="fuBg" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="fuTitle">
+    <h2 id="fuTitle">What happened?</h2>
+    <p class="lead" id="fuLead"></p>
+    <div class="fu-sec" id="fuOutcomeSec">
+      <h3>This contact</h3>
+      <div class="picks" id="fuOutcomes"></div>
+    </div>
+    <div class="fu-sec" id="fuNextSec">
+      <h3>Next follow-up</h3>
+      <p class="playbook" id="fuPlaybook"></p>
+      <div class="picks" id="fuActions"></div>
+      <div class="picks" id="fuWhens" style="margin-top:8px"></div>
+      <div class="fu-when"><input type="datetime-local" id="fuAt" step="900" aria-label="Next follow-up date and time" /></div>
+      <textarea class="fu-note" id="fuNote" placeholder="Note for next time (optional)" style="margin-top:8px"></textarea>
+      <button class="linkish" id="fuNoNext">No next follow-up — close this lead</button>
+    </div>
+    <div class="fu-sec" id="fuCloseSec" hidden>
+      <h3>Why no next follow-up?</h3>
+      <div class="picks" id="fuReasons"></div>
+      <button class="linkish" id="fuBackNext">Set a next follow-up instead</button>
+    </div>
+    <p class="err" id="fuErr" hidden></p>
+    <div class="btns">
+      <button class="btn ghost" id="fuCancel">Cancel</button>
+      <button class="btn" id="fuSave">Save</button>
+    </div>
+  </div>
+</div>
 <div class="toast" id="toast" hidden></div>
 
 <script>
@@ -227,6 +279,8 @@
     sessionNew: new Set(),           // alerts that were new when this session started / resumed
     swReg: null, sub: null, busy: false, focusId: decodeURIComponent((location.hash || "").slice(1)) || null,
   };
+  if (S.focusId === "followups") { S.tab = "followups"; S.focusId = null; }
+  else if (S.focusId && S.focusId.startsWith("fu-")) S.tab = "followups";
   const ICON = {
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
     call: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>',
@@ -326,7 +380,13 @@
     navigator.serviceWorker.addEventListener("message", (ev) => {
       const m = ev.data || {};
       if (m.type === "lead-alerts:push") refresh({ quiet: true });
-      if (m.type === "lead-alerts:open") { const h = new URL(m.url).hash.slice(1); if (h) { S.focusId = decodeURIComponent(h); S.tab = "all"; } refresh({ quiet: true }); }
+      if (m.type === "lead-alerts:open") {
+        const h = decodeURIComponent(new URL(m.url).hash.slice(1));
+        if (h === "followups") S.tab = "followups";
+        else if (h.startsWith("fu-")) { S.focusId = h; S.tab = "followups"; }
+        else if (h) { S.focusId = h; S.tab = "all"; }
+        refresh({ quiet: true });
+      }
     });
   }
 
@@ -395,17 +455,14 @@
     }
   }
 
-  async function markHandled(id, undo) {
+  async function undoHandled(id) {
     const ev = S.data.events.find((e) => e.id === id);
     if (!ev) return;
-    const prev = { ...ev };
-    Object.assign(ev, undo ? { handledAt: null, handledBy: "", handledHow: "" } : { handledAt: new Date().toISOString(), handledBy: S.user?.user_metadata?.full_name || S.user?.email, handledHow: "Marked contacted" });
-    render();
     try {
-      const r = await api("/api/lead-alerts/handled", { id, undo: !!undo });
-      Object.assign(ev, r.event); render();
-      if (!undo) toast("Marked contacted ✓");
-    } catch (e) { Object.assign(ev, prev); render(); toast(e.message); }
+      await api("/api/lead-alerts/handled", { id, undo: true });
+      toast("Reopened");
+      await refresh({ quiet: true });
+    } catch (e) { toast(e.message); }
   }
 
   // ── render ───────────────────────────────────────────────────────────────
@@ -452,21 +509,30 @@
     $("stPct").textContent = st.withinHourPct == null ? "–" : `${st.withinHourPct}%`;
 
     const open = d.events.filter((e) => !e.handledAt);
-    const done = d.events.filter((e) => e.handledAt);
-    $("nOpen").textContent = open.length ? open.length : "";
+    const needs = d.events.filter((e) => e.needsFollowUp);      // contacted, but no next follow-up yet
+    const done = d.events.filter((e) => e.handledAt && !e.needsFollowUp);
+    const fus = d.followUps || [];
+    const fuDue = fus.filter((f) => Date.parse(f.dueAt) <= now);
+    $("nOpen").textContent = open.length + needs.length ? open.length + needs.length : "";
+    $("nFu").textContent = fuDue.length ? fuDue.length : "";
     $("nDone").textContent = done.length ? done.length : "";
     document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", t.dataset.tab === S.tab));
 
-    let rows = S.tab === "open" ? open.slice().sort((a, b) => Date.parse(a.dueAt || a.occurredAt) - Date.parse(b.dueAt || b.occurredAt))   // soonest due first
-             : S.tab === "done" ? done : d.events;
-
     const list = $("list");
-    if (!rows.length) {
-      list.innerHTML = S.tab === "open"
-        ? `<div class="empty"><b>All caught up</b>Nobody is waiting for a follow-up.</div>`
-        : `<div class="empty"><b>Nothing here yet</b>Alerts from the last 7 days show up here.</div>`;
+    if (S.tab === "followups") {
+      list.innerHTML = fus.length ? followUpList(fus, now)
+        : `<div class="empty"><b>No follow-ups set</b>When you mark a lead contacted, you set its next follow-up here.</div>`;
     } else {
-      list.innerHTML = rows.map((e) => card(e, now, follow)).join("");
+      const rows = S.tab === "open"
+        ? [...open.slice().sort((a, b) => Date.parse(a.dueAt || a.occurredAt) - Date.parse(b.dueAt || b.occurredAt)), ...needs]   // soonest due first
+        : S.tab === "done" ? done : d.events.filter((e) => Date.parse(e.occurredAt) > now - 7 * 86400000);
+      if (!rows.length) {
+        list.innerHTML = S.tab === "open"
+          ? `<div class="empty"><b>All caught up</b>Nobody is waiting for a follow-up.</div>`
+          : `<div class="empty"><b>Nothing here yet</b>Alerts from the last 7 days show up here.</div>`;
+      } else {
+        list.innerHTML = rows.map((e) => card(e, now, follow)).join("");
+      }
     }
     renderSetup();
     renderDuty();
@@ -475,7 +541,7 @@
     $("footInfo").innerHTML = `Signed in as ${esc(d.me?.email || "")}. Notifications go to ${devices} device${devices === 1 ? "" : "s"} on your account. Updated ${clockTime(d.generatedAt)}.`;
 
     if (S.focusId) {
-      const el = document.getElementById("ev-" + CSS.escape(S.focusId));
+      const el = document.getElementById("ev-" + S.focusId);
       if (el) { el.scrollIntoView({ block: "center" }); el.classList.add("flash"); S.focusId = null; history.replaceState(null, "", location.pathname + location.search); }
     }
   }
@@ -490,6 +556,9 @@
       const mins = Math.max(0, Math.round((Date.parse(e.handledAt) - Date.parse(e.clockStartAt || e.occurredAt)) / 60000));
       const who = e.handledBy && e.handledBy !== "HubSpot" ? ` by ${esc(e.handledBy)}` : "";
       clock = `<div class="clock ok">✓ ${esc(e.handledHow || "Contacted")}${who} · ${mins < 60 ? mins + " min" : Math.round(mins / 6) / 10 + " h"} after</div>`;
+      if (e.needsFollowUp) clock += `<div class="clock need">No next follow-up set — set one, or close the lead</div>`;
+      else if (e.nextFollowUp) clock += `<div class="next">Next: <b>${esc(e.nextFollowUp.action)}</b> · ${esc(dayTime(e.nextFollowUp.dueAt))}</div>`;
+      else if (e.closedReason) clock += `<div class="next closed">Closed: ${esc(e.closedReason)}</div>`;
     } else if (left > 0) {
       const startsLater = Date.parse(e.clockStartAt || e.occurredAt) > now;
       clock = startsLater
@@ -501,10 +570,12 @@
     const tel = digits(e.phone);
     const action = (href, icon, label, extra = "") =>
       `<a class="act" ${href ? `href="${esc(href)}"` : 'aria-disabled="true"'} ${extra}>${icon}<span>${label}</span></a>`;
-    const main = e.handledAt
+    const main = e.needsFollowUp
+      ? `<button class="act primary" data-setfu="${esc(e.id)}">${ICON.check}<span>Set follow-up</span></button>`
+      : e.handledAt
       ? `<button class="act undo" data-undo="${esc(e.id)}">Undo</button>`
       : `<button class="act primary" data-done="${esc(e.id)}">${ICON.check}<span>Contacted</span></button>`;
-    return `<article class="card ${isNew ? "is-new" : ""} ${!e.handledAt && left <= 0 ? "overdue" : ""}" id="ev-${esc(e.id)}">
+    return `<article class="card ${isNew ? "is-new" : ""} ${(!e.handledAt && left <= 0) || e.needsFollowUp ? "overdue" : ""}" id="ev-${esc(e.id)}">
       <div class="row1">
         <span class="chip ${esc(e.type)}">${esc(e.label)}</span>
         ${isNew ? '<span class="newdot">NEW</span>' : ""}
@@ -523,6 +594,152 @@
       </div>
     </article>`;
   }
+
+  // ── follow-ups ───────────────────────────────────────────────────────────
+  function followUpList(fus, now) {
+    const endOfToday = new Date(); endOfToday.setHours(23, 59, 59, 999);
+    const groups = [
+      ["Due now", "late", fus.filter((f) => Date.parse(f.dueAt) <= now)],
+      ["Later today", "", fus.filter((f) => Date.parse(f.dueAt) > now && Date.parse(f.dueAt) <= endOfToday.getTime())],
+      ["Coming up", "", fus.filter((f) => Date.parse(f.dueAt) > endOfToday.getTime())],
+    ];
+    return groups.filter((g) => g.at(2).length)
+      .map(([h, cls, list]) => `<div class="group-h ${cls}">${h} · ${list.length}</div>` + list.map((f) => fuCard(f, now)).join("")).join("");
+  }
+
+  function fuCard(f, now) {
+    const left = Date.parse(f.dueAt) - now;
+    const tel = digits(f.phone);
+    const clock = left > 0
+      ? `<div class="clock">Due ${esc(dayTime(f.dueAt))}</div>`
+      : `<div class="clock late">Due ${esc(dayTime(f.dueAt))}${-left > 15 * 60000 ? " · overdue by " + ago(-left).replace(" ago", "") : ""}</div>`;
+    const hubspot = f.hubspotUrl
+      ? `<a class="act" href="${esc(f.hubspotUrl)}" target="_blank" rel="noopener">${ICON.hub}<span>HubSpot</span></a>`
+      : `<a class="act" aria-disabled="true">${ICON.hub}<span>HubSpot</span></a>`;
+    return `<article class="card ${left <= 0 ? "overdue" : ""}" id="ev-fu-${esc(f.id)}">
+      <div class="row1">
+        <span class="chip followup">Follow-up</span>
+        <span class="chip ${esc(f.type)}">${esc(f.label || "Lead")}</span>
+        <span class="when">came in ${esc(ago(now - Date.parse(f.occurredAt)))}</span>
+      </div>
+      <p class="name">${esc(f.name || f.email || "Unknown")}</p>
+      <p class="detail"><b>${esc(f.action)}</b>${f.detail ? " · " + esc(f.detail) : ""}</p>
+      ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
+      <p class="sub">${esc([f.email, f.phone].filter(Boolean).join(" · "))}</p>
+      ${clock}
+      ${f.hubspotError ? `<div class="next closed">Not in HubSpot tasks: ${esc(f.hubspotError)}</div>` : ""}
+      <div class="actions">
+        <button class="act" data-copy="fu:${esc(f.id)}" ${tel ? "" : 'aria-disabled="true"'}>${ICON.copy}<span>Copy number</span></button>
+        <button class="act" data-aircall="fu:${esc(f.id)}" ${canOpenAircall ? "" : 'aria-disabled="true" title="Aircall opens from your phone"'}>${ICON.call}<span>Open Aircall</span></button>
+        ${hubspot}
+        <button class="act primary" data-fudone="${esc(f.id)}">${ICON.check}<span>Done</span></button>
+      </div>
+    </article>`;
+  }
+
+  // The "What happened? / Next follow-up" sheet. Modes:
+  //   contact  — "Contacted" on a new alert
+  //   done     — "Done" on a follow-up
+  //   set      — "Set follow-up" on a lead that was contacted without one
+  const FU = { mode: null, id: null, outcome: "", action: "", close: "", item: null };
+  const pad = (n) => String(n).padStart(2, "0");
+  const toLocalInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // A day-based follow-up lands at 10am that day; never in the next 15 minutes.
+  function dayAt(baseIso, days) {
+    const d = new Date(baseIso); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + days); d.setHours(10, 0, 0, 0);
+    const soonest = Date.now() + 15 * 60000;
+    if (d.getTime() < soonest) { const s = new Date(Math.ceil((Date.now() + 60 * 60000) / 900000) * 900000); return s; }
+    return d;
+  }
+  function picks(el, items, selected, attr) {
+    el.innerHTML = items.map((x) => {
+      const v = typeof x === "string" ? x : x.v;
+      const label = typeof x === "string" ? esc(x) : x.html;
+      return `<button type="button" class="pick ${v === selected ? "on" : ""} ${x.sug ? "sug" : ""}" data-${attr}="${esc(v)}">${label}</button>`;
+    }).join("");
+  }
+  function openFollowUp(mode, id) {
+    const d = S.data;
+    const pb = d.playbook || { outcomes: [], actions: [], closeReasons: [] };
+    const item = mode === "done" ? (d.followUps || []).find((f) => f.id === id) : d.events.find((e) => e.id === id);
+    if (!item) return;
+    Object.assign(FU, { mode, id, item, outcome: "", close: "", action: "" });
+    const s = item.suggest;
+    $("fuTitle").textContent = mode === "set" ? "Set the next follow-up" : "What happened?";
+    $("fuLead").textContent = [item.name || item.email, mode === "done" ? `Follow-up: ${item.action}` : item.label, item.detail].filter(Boolean).join(" · ");
+    $("fuOutcomeSec").hidden = mode === "set";
+    picks($("fuOutcomes"), pb.outcomes, "", "outcome");
+    // Playbook suggestion
+    const sugAction = s && pb.actions.includes(s.action) ? s.action : "";
+    $("fuPlaybook").textContent = s ? `Playbook (${s.trackName}): ${s.label}` : "Playbook: this lead's track is finished — close it, or set a date if it's still live.";
+    FU.action = sugAction || "Call";
+    picks($("fuActions"), pb.actions, FU.action, "action");
+    const base = item.occurredAt;
+    const sugDate = s && s.action !== "Close" ? dayAt(base, s.day) : null;
+    const whens = [
+      ...(sugDate ? [{ v: "sug", sug: true, html: `Playbook<small>${esc(dayTime(sugDate.toISOString()))}</small>`, at: sugDate }] : []),
+      { v: "1", html: "Tomorrow", at: dayAt(new Date().toISOString(), 1) },
+      { v: "3", html: "In 3 days", at: dayAt(new Date().toISOString(), 3) },
+      { v: "7", html: "Next week", at: dayAt(new Date().toISOString(), 7) },
+    ];
+    FU.whens = whens;
+    const first = whens[0];
+    picks($("fuWhens"), whens, first.v, "when");
+    $("fuAt").value = toLocalInput(first.at);
+    $("fuNote").value = "";
+    picks($("fuReasons"), pb.closeReasons, "", "reason");
+    // At the end of the track, start on "close".
+    showClose(!!(s && s.action === "Close") || !s);
+    $("fuErr").hidden = true;
+    $("fuSave").disabled = false;
+    $("fuBg").hidden = false;
+  }
+  function showClose(on) {
+    $("fuNextSec").hidden = on; $("fuCloseSec").hidden = !on;
+    if (!on) FU.close = "";
+  }
+  function pickIn(el, attr, v) { el.querySelectorAll(".pick").forEach((b) => b.classList.toggle("on", b.dataset[attr] === v)); }
+  $("fuOutcomes").onclick = (ev) => { const b = ev.target.closest("[data-outcome]"); if (b) { FU.outcome = b.dataset.outcome; pickIn($("fuOutcomes"), "outcome", FU.outcome); } };
+  $("fuActions").onclick = (ev) => { const b = ev.target.closest("[data-action]"); if (b) { FU.action = b.dataset.action; pickIn($("fuActions"), "action", FU.action); } };
+  $("fuWhens").onclick = (ev) => {
+    const b = ev.target.closest("[data-when]"); if (!b) return;
+    const w = FU.whens.find((x) => x.v === b.dataset.when);
+    if (w) { $("fuAt").value = toLocalInput(w.at); pickIn($("fuWhens"), "when", w.v); }
+  };
+  $("fuAt").oninput = () => pickIn($("fuWhens"), "when", "");
+  $("fuReasons").onclick = (ev) => { const b = ev.target.closest("[data-reason]"); if (b) { FU.close = b.dataset.reason; pickIn($("fuReasons"), "reason", FU.close); } };
+  $("fuNoNext").onclick = () => showClose(true);
+  $("fuBackNext").onclick = () => showClose(false);
+  $("fuCancel").onclick = () => ($("fuBg").hidden = true);
+  $("fuBg").addEventListener("click", (ev) => { if (ev.target === $("fuBg")) $("fuBg").hidden = true; });
+  $("fuSave").onclick = async () => {
+    const err = (m) => { $("fuErr").textContent = m; $("fuErr").hidden = false; };
+    if (FU.mode !== "set" && !FU.outcome) return err("Choose what happened.");
+    const closing = !$("fuCloseSec").hidden;
+    let body;
+    if (closing) {
+      if (!FU.close) return err("Choose why there's no next follow-up.");
+      body = { close: FU.close };
+    } else {
+      const at = new Date($("fuAt").value);
+      if (!$("fuAt").value || isNaN(at)) return err("Pick a date and time for the next follow-up.");
+      if (at.getTime() < Date.now() - 5 * 60000) return err("That time has already passed.");
+      body = { next: { at: at.toISOString(), action: FU.action, note: $("fuNote").value.trim() } };
+    }
+    if (FU.mode !== "set") body.outcome = FU.outcome;
+    const path = FU.mode === "contact" ? "/api/lead-alerts/handled" : FU.mode === "done" ? "/api/lead-alerts/followup-done" : "/api/lead-alerts/followup";
+    if (FU.mode === "done") body.id = FU.id; else if (FU.mode === "contact") body.id = FU.id; else body.eventId = FU.id;
+    $("fuSave").disabled = true;
+    try {
+      const r = await api(path, body);
+      $("fuBg").hidden = true;
+      const fu = r.followUp;
+      if (fu?.hubspotError) toast(`Saved. HubSpot task not created: ${fu.hubspotError}`, 6000);
+      else toast(fu ? `Saved · next: ${fu.action}, ${dayTime(fu.dueAt)}` : `Saved · closed: ${body.close}`);
+      await refresh({ quiet: true });
+    } catch (e) { err(e.message); }
+    finally { $("fuSave").disabled = false; }
+  };
 
   // ── available hours ──────────────────────────────────────────────────────
   const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -644,7 +861,11 @@
   $("list").addEventListener("click", (ev) => {
     const cp = ev.target.closest("[data-copy]");
     const ac = ev.target.closest("[data-aircall]");
-    const phoneOf = (el) => S.data.events.find((x) => x.id === el.dataset.copy || x.id === el.dataset.aircall)?.phone || "";
+    const phoneOf = (el) => {
+      const k = el.dataset.copy || el.dataset.aircall || "";
+      if (k.startsWith("fu:")) return (S.data.followUps || []).find((f) => f.id === k.slice(3))?.phone || "";
+      return S.data.events.find((x) => x.id === k)?.phone || "";
+    };
     if (cp && cp.getAttribute("aria-disabled") !== "true") copy(phoneOf(cp), "Number");
     if (ac && ac.getAttribute("aria-disabled") !== "true") {
       const num = phoneOf(ac);
@@ -652,8 +873,12 @@
     }
     const done = ev.target.closest("[data-done]");
     const undo = ev.target.closest("[data-undo]");
-    if (done) markHandled(done.dataset.done, false);
-    if (undo) markHandled(undo.dataset.undo, true);
+    const setfu = ev.target.closest("[data-setfu]");
+    const fudone = ev.target.closest("[data-fudone]");
+    if (done) openFollowUp("contact", done.dataset.done);
+    if (setfu) openFollowUp("set", setfu.dataset.setfu);
+    if (fudone) openFollowUp("done", fudone.dataset.fudone);
+    if (undo) undoHandled(undo.dataset.undo);
   });
   document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => { S.tab = t.dataset.tab; render(); }));
   $("refreshBtn").onclick = () => refresh();

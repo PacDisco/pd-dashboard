@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import {
   appDetail, autoCloseReason, buildDigest, buildPush, buildReminder, newLeadSetAt, stats, suppressDuplicateLeads, hubspotUrl,
+  suggestNext, validateContact, buildFollowUpPush, TRACKS,
 } from "../netlify/functions/_shared/lead-alerts.mjs";
 
 const tests = [];
@@ -109,6 +110,53 @@ test("appDetail + hubspotUrl", () => {
   assert.equal(appDetail({ program: "", season: "Spring", travel_year: "" }), "Spring");
   assert.equal(hubspotUrl(null), null);
   assert.match(hubspotUrl("123"), /\/record\/0-1\/123$/);
+});
+
+test("suggestNext: follows the playbook track for each alert type", () => {
+  const at = T("2026-12-01T18:00:00Z");
+  const h = 3600_000, d = 24 * h;
+  // New lead / quiz → track A. Contacted within the hour → day 1 call + text.
+  assert.deepEqual(
+    (({ track, day, action }) => ({ track, day, action }))(suggestNext("quiz", at, at + h)),
+    { track: "A", day: 1, action: "Call + text" });
+  assert.equal(suggestNext("new_lead", at, at + 1 * d + h).day, 3);
+  assert.equal(suggestNext("new_lead", at, at + 10 * d + h).action, "Close");
+  assert.equal(suggestNext("new_lead", at, at + 15 * d), null, "track over");
+  // Application started → B; submitted, fee unpaid → C (day 1 is the parent).
+  assert.equal(suggestNext("app_started", at, at + h).track, "B");
+  const c = suggestNext("app_submitted", at, at + h);
+  assert.equal(c.track, "C");
+  assert.equal(c.action, "Text parent");
+  assert.equal(c.label, "Day 1 · Text parent — Text or call the parent");
+  assert.equal(suggestNext("app_submitted", at, at + 7 * d + h).day, 12);
+  // Every track ends with a decision on day 14.
+  for (const t of Object.values(TRACKS)) assert.deepEqual(t.steps.at(-1).day, 14);
+});
+
+test("validateContact: next follow-up or a reason, never neither", () => {
+  const now = T("2026-12-01T18:00:00Z");
+  const next = { at: "2026-12-02T18:00:00Z", action: "Call", note: "  ask about dates " };
+  assert.deepEqual(validateContact({ outcome: "Texted", next }, { now }),
+    { outcome: "Texted", close: null, next: { at: "2026-12-02T18:00:00.000Z", action: "Call", note: "ask about dates" } });
+  assert.deepEqual(validateContact({ outcome: "Spoke to them", close: "Interview booked" }, { now }),
+    { outcome: "Spoke to them", close: "Interview booked", next: null });
+  assert.throws(() => validateContact({ outcome: "Texted" }, { now }), /Set the next follow-up/);
+  assert.throws(() => validateContact({ next }, { now }), /what happened/);
+  assert.throws(() => validateContact({ outcome: "Texted", next, close: "Applied" }, { now }), /not both/);
+  assert.throws(() => validateContact({ outcome: "Texted", next: { ...next, at: "2026-11-30T18:00:00Z" } }, { now }), /in the past/);
+  assert.throws(() => validateContact({ outcome: "Texted", next: { ...next, action: "Fax" } }, { now }), /what the next follow-up is/);
+  assert.throws(() => validateContact({ outcome: "Texted", close: "Bored" }, { now }), /Unknown reason/);
+  // "Set follow-up" on an already-contacted lead needs no outcome.
+  assert.equal(validateContact({ next }, { now, needOutcome: false }).next.action, "Call");
+});
+
+test("buildFollowUpPush: one names the person and the action; several summarise", () => {
+  const one = buildFollowUpPush([{ id: "7", name: "Jane Doe", action: "Call", note: "Ask about dates" }], 2);
+  assert.deepEqual(one, { title: "Follow-up due: Jane Doe", body: "Call — Ask about dates", tag: "fu-7", url: "/lead-alerts/#fu-7", badge: 2, renotify: true });
+  const many = buildFollowUpPush(["A", "B", "C", "D", "E"].map((n, i) => ({ id: String(i), name: n, action: "Text" })), 0);
+  assert.equal(many.title, "5 follow-ups due");
+  assert.equal(many.body, "A, B, C, D +1 more");
+  assert.equal(many.url, "/lead-alerts/#followups");
 });
 
 let failed = 0;

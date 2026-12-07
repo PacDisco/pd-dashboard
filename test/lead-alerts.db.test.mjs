@@ -41,12 +41,33 @@ const sql = { query: (t, p) => client.query(t, p).then((r) => r.rows) };
 const one = async (t, p) => (await sql.query(t, p))[0];
 
 // ── fakes ───────────────────────────────────────────────────────────────────
-const hub = { leads: [], contacts: {}, activity: {} };   // leads: [{id, email, first, last, newAt}]
+const hub = { leads: [], contacts: {}, activity: {}, tasks: {}, nextTask: 5000, failTasks: false };   // leads: [{id, email, first, last, newAt}]
 const pushes = [];
 let pushFail = {};                                       // endpoint → statusCode
 const fetchImpl = async (url, init) => {
-  const body = JSON.parse(init.body);
+  const body = init.body ? JSON.parse(init.body) : null;
   const ok = (j) => ({ ok: true, status: 200, json: async () => j, text: async () => JSON.stringify(j) });
+  const fail = (status) => ({ ok: false, status, json: async () => ({}), text: async () => "missing scopes" });
+  // Follow-up tasks + owners
+  if (url.includes("/crm/v3/owners/")) {
+    const email = new URL(url).searchParams.get("email");
+    return ok({ results: email === "advisor@pd.org" ? [{ id: "77", email }] : [] });
+  }
+  if (url.endsWith("/crm/v3/objects/tasks")) {
+    if (hub.failTasks) return fail(403);
+    const id = String(hub.nextTask++);
+    hub.tasks[id] = { ...body.properties, contact: body.associations[0].to.id, assocType: body.associations[0].types[0].associationTypeId };
+    return ok({ id });
+  }
+  if (url.endsWith("/crm/v3/objects/tasks/batch/read")) {
+    return ok({ results: body.inputs.filter((i) => hub.tasks[i.id]).map((i) => ({ id: i.id, properties: { hs_task_status: hub.tasks[i.id].hs_task_status } })) });
+  }
+  const tm = url.match(/\/crm\/v3\/objects\/tasks\/(\d+)$/);
+  if (tm) {
+    if (init.method === "DELETE") { delete hub.tasks[tm[1]]; return { ok: true, status: 204, json: async () => null, text: async () => "" }; }
+    Object.assign(hub.tasks[tm[1]], body.properties);
+    return ok({ id: tm[1] });
+  }
   if (url.endsWith("/contacts/search")) {
     const f = body.filterGroups[0].filters;
     const emailIn = f.find((x) => x.propertyName === "email");
@@ -278,6 +299,134 @@ test("outside her hours: nothing pushed; when they start, one digest; reminder 4
   const back = await LA.savePrefs("advisor@pd.org", { tz, schedule: null });
   assert.equal(back.always, true);
   assert.equal(back.availableNow, true);
+});
+
+// ── follow-ups ──────────────────────────────────────────────────────────────
+const megan = { name: "Megan", email: "advisor@pd.org" };
+const inDays = (d) => new Date(Date.now() + d * 86_400_000).toISOString();
+const fuRow = (id) => one(`SELECT * FROM lead_alert_followups WHERE id = $1`, [id]);
+
+test("Contacted needs the next follow-up; it becomes a HubSpot task on the contact, owned by the advisor", async () => {
+  const id = (await one(`SELECT id FROM lead_alert_events WHERE type = 'app_submitted' AND email = 'jane@x.com'`)).id;
+  await assert.rejects(LA.logContact(id, { outcome: "Texted" }, megan), /Set the next follow-up/);
+  assert.equal((await one(`SELECT handled_at FROM lead_alert_events WHERE id = $1`, [id])).handled_at, null, "a refused save changes nothing");
+
+  const r = await LA.logContact(id, { outcome: "Called, no answer", next: { at: inDays(1), action: "Text parent", note: "Mum is Amy" } }, megan);
+  assert.equal(r.event.handledHow, "Called, no answer");
+  assert.equal(r.event.handledBy, "Megan");
+  assert.equal(r.followUp.action, "Text parent");
+  assert.equal(r.followUp.hubspotTask, true);
+  const task = Object.values(hub.tasks).at(-1);
+  assert.equal(task.hs_task_subject, "Text parent: Jane Doe");
+  assert.equal(task.hs_task_type, "TODO");
+  assert.equal(task.hs_task_status, "NOT_STARTED");
+  assert.equal(task.hubspot_owner_id, "77");
+  assert.equal(task.contact, "901");
+  assert.equal(task.assocType, 204);
+  assert.match(task.hs_task_body, /Mum is Amy/);
+  assert.match(task.hs_task_body, /Last contact: Called, no answer\./);
+  assert.match(task.hs_task_body, /Playbook: Day 1 · Text parent/);
+
+  const feed = await LA.feedFor("advisor@pd.org");
+  const ev = feed.events.find((e) => e.id === id);
+  assert.equal(ev.nextFollowUp.action, "Text parent");
+  assert.equal(ev.needsFollowUp, false);
+  assert.equal(feed.followUps.filter((f) => f.eventId === id).length, 1);
+  assert.equal(feed.followUps.find((f) => f.eventId === id).name, "Jane Doe");
+  assert.deepEqual(feed.playbook.closeReasons.slice(0, 2), ["Interview booked", "Applied"]);
+});
+
+test("a follow-up pings once when it comes due, to whoever set it", async () => {
+  const f = await one(`SELECT f.* FROM lead_alert_followups f JOIN lead_alert_events e ON e.id = f.event_id WHERE e.email = 'jane@x.com' AND f.done_at IS NULL`);
+  const due = Date.parse(f.due_at.toISOString()) + 60_000;
+  pushes.length = 0;
+  const r1 = await LA.runScan({ log: quiet, now: due });
+  assert.equal(r1.followUpsDue, 1);
+  const p = pushes.find((x) => x.title === "Follow-up due: Jane Doe");
+  assert.ok(p, "pushed");
+  assert.equal(p.body, "Text parent — Mum is Amy");
+  assert.equal(p.url, `/lead-alerts/#fu-${f.id}`);
+  pushes.length = 0;
+  const r2 = await LA.runScan({ log: quiet, now: due + 5 * 60_000 });
+  assert.equal(r2.followUpsDue || 0, 0);
+  assert.ok(!pushes.some((x) => x.title.startsWith("Follow-up due")), "only once");
+  const feed = await LA.feedFor("advisor@pd.org", due);
+  assert.ok(feed.stats.followUpsDue >= 1);
+});
+
+test("Done on a follow-up completes its HubSpot task and sets the next; closing ends the chain", async () => {
+  const f = await one(`SELECT f.* FROM lead_alert_followups f JOIN lead_alert_events e ON e.id = f.event_id WHERE e.email = 'jane@x.com' AND f.done_at IS NULL`);
+  const r = await LA.completeFollowUp(f.id, { outcome: "Spoke to them", next: { at: inDays(3), action: "Call", note: "" } }, megan);
+  assert.equal(hub.tasks[f.hubspot_task_id].hs_task_status, "COMPLETED");
+  assert.equal(r.followUp.action, "Call");
+  assert.equal((await fuRow(r.followUp.id)).parent_id, f.id);
+  await assert.rejects(LA.completeFollowUp(f.id, { outcome: "Texted", close: "Applied" }, megan), /already done/);
+
+  await LA.completeFollowUp(r.followUp.id, { outcome: "Spoke to them", close: "Interview booked" }, megan);
+  const feed = await LA.feedFor("advisor@pd.org");
+  const ev = feed.events.find((e) => e.email === "jane@x.com" && e.type === "app_submitted");
+  assert.equal(ev.closedReason, "Interview booked");
+  assert.equal(ev.nextFollowUp, null);
+  assert.equal(ev.needsFollowUp, false);
+  assert.equal(ev.followUpCount, 2);
+});
+
+test("a lead HubSpot closed from a logged call asks for its next follow-up; Set follow-up clears it", async () => {
+  // Kai's alert was closed earlier by a contact HubSpot logged (Aircall).
+  let feed = await LA.feedFor("advisor@pd.org");
+  const kai = feed.events.find((e) => e.email === "kai@x.com");
+  assert.equal(kai.handledBy, "HubSpot");
+  assert.equal(kai.needsFollowUp, true);
+  assert.ok(feed.stats.needsFollowUp >= 1);
+  assert.equal(kai.suggest.track, "A");
+
+  const r = await LA.setFollowUp(kai.id, { next: { at: inDays(2), action: "Text" } }, megan);
+  assert.equal(r.followUp.action, "Text");
+  await assert.rejects(LA.setFollowUp(kai.id, { next: { at: inDays(2), action: "Text" } }, megan), /already has a follow-up/);
+  feed = await LA.feedFor("advisor@pd.org");
+  assert.equal(feed.events.find((e) => e.id === kai.id).needsFollowUp, false);
+});
+
+test("a task ticked off in HubSpot is done here too, and the lead asks for its next follow-up", async () => {
+  const f = await one(`SELECT f.* FROM lead_alert_followups f JOIN lead_alert_events e ON e.id = f.event_id WHERE e.email = 'kai@x.com' AND f.done_at IS NULL`);
+  hub.tasks[f.hubspot_task_id].hs_task_status = "COMPLETED";
+  const r = await LA.runScan({ log: quiet });
+  assert.equal(r.tasksCompleted, 1);
+  assert.equal((await fuRow(f.id)).done_how, "Task completed in HubSpot");
+  const feed = await LA.feedFor("advisor@pd.org");
+  assert.equal(feed.events.find((e) => e.email === "kai@x.com").needsFollowUp, true);
+});
+
+test("Undo drops the follow-up Contacted set, and its HubSpot task", async () => {
+  await sql.query(`INSERT INTO quiz_responses (email, first_name, created_at) VALUES ('undo@x.com', 'Uma', now())`);
+  await LA.runScan({ log: quiet });
+  // No HubSpot contact yet: the follow-up is still saved, flagged, no task.
+  const id0 = (await one(`SELECT id FROM lead_alert_events WHERE email = 'undo@x.com'`)).id;
+  const r0 = await LA.logContact(id0, { outcome: "Texted", next: { at: inDays(1), action: "Call" } }, megan);
+  assert.match(r0.followUp.hubspotError, /No HubSpot contact/);
+  await LA.setHandled(id0, "Megan", true);
+  hub.contacts["904"] = { email: "undo@x.com", phone: "+1 555 0400" };   // pd-apply has synced it now
+  const id = (await one(`SELECT id FROM lead_alert_events WHERE email = 'undo@x.com'`)).id;
+  const r = await LA.logContact(id, { outcome: "Texted", next: { at: inDays(1), action: "Call + text" } }, megan);
+  const taskId = (await fuRow(r.followUp.id)).hubspot_task_id;
+  assert.ok(hub.tasks[taskId]);
+  const ev = await LA.setHandled(id, "Megan", true);
+  assert.equal(ev.handledAt, null);
+  assert.equal((await fuRow(r.followUp.id)).done_how, "Cancelled (undo)");
+  assert.equal(hub.tasks[taskId], undefined, "HubSpot task deleted");
+  const feed = await LA.feedFor("advisor@pd.org");
+  assert.ok(!feed.followUps.some((f) => f.eventId === id));
+});
+
+test("HubSpot refusing the task never loses the follow-up", async () => {
+  const id = (await one(`SELECT id FROM lead_alert_events WHERE email = 'undo@x.com'`)).id;
+  hub.failTasks = true;
+  const r = await LA.logContact(id, { outcome: "Left voicemail", next: { at: inDays(1), action: "Call" } }, megan);
+  hub.failTasks = false;
+  assert.equal(r.followUp.hubspotTask, false);
+  assert.match(r.followUp.hubspotError, /HTTP 403/);
+  const feed = await LA.feedFor("advisor@pd.org");
+  assert.ok(feed.followUps.some((f) => f.eventId === id && f.hubspotError));
 });
 
 let failed = 0;

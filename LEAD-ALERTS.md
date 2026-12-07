@@ -36,6 +36,45 @@ shows a red count of what's new since the advisor last opened it.
   (`LEAD_ALERTS_REMIND_MIN`, `0` turns it off).
 - Header stats: open, overdue, median response time and % inside the hour (7 days).
 
+## Follow-ups (the admissions playbook)
+
+Every contact ends by setting the next follow-up, or by saying why there isn't
+one (the "Lead follow-up playbook" doc).
+
+- **Contacted** opens a sheet: *what happened* (Texted · Called, no answer ·
+  Left voicemail · Spoke to them · They replied · Emailed) and the **next
+  follow-up**: what (Call · Text · Call + text · Call parent · Text parent ·
+  Email), when, and an optional note. It can't be saved without one or the
+  other.
+- The next step is **pre-filled from the playbook track** for that alert type:
+  new lead and quiz → track A, application started → B, application submitted
+  (fee unpaid) → C. A day-based follow-up lands at 10am that day. Quick picks:
+  Playbook · Tomorrow · In 3 days · Next week, or any date and time.
+- **No next follow-up** needs a reason: Interview booked · Applied · Paid · Not
+  interested · Unresponsive (day 14) · Out of market · Wrong number. That
+  closes the lead's chain.
+- Each follow-up becomes a **HubSpot task** on the contact (due date, CALL /
+  EMAIL / TODO type, high priority, owned by the advisor's HubSpot user, with
+  the note, the last outcome and the playbook step in the body).
+- **Follow-ups tab**: Due now · Later today · Coming up. **Done** on one asks
+  the same two questions, completes its HubSpot task and sets the next.
+- When a follow-up comes due, the person who set it gets **one push** ("Follow-up
+  due: Jane Doe — Call"), only inside their hours. One that came due overnight
+  pings when their hours start.
+- **Contact logged by HubSpot** (an Aircall call closes the alert by itself), or
+  a follow-up's task **ticked off in HubSpot**: the lead stays in **To do** as
+  "No next follow-up set" with a **Set follow-up** button until one is set or
+  it's closed. Alerts handled before this feature went live are left alone.
+- **Undo** on a contacted alert drops the follow-up it set and deletes its
+  HubSpot task.
+- If HubSpot refuses the task (no contact yet, missing scope) the follow-up is
+  still saved and still pings. The card says "Not in HubSpot tasks: …".
+
+**HubSpot private app scopes** needed for tasks: `crm.objects.contacts.write`
+(tasks are written against contacts) and `crm.objects.owners.read` (to assign
+the advisor). The advisor's dashboard email must match her HubSpot user email
+for the task to be assigned to her. Otherwise it's created unassigned.
+
 ## Available hours (default 24/7)
 
 Tap the **On / Off** bar under the header to set your hours: Always on, or a
@@ -101,10 +140,11 @@ Use **Send a test notification** at the bottom of the app to confirm.
   (netlify.toml) and from `_redirects` Role= rules (build-manifest
   `PUBLIC_SHELL_SLUGS`) so the installed app always loads; it signs in with
   Netlify Identity and sends a Bearer token.
-- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|subscribe|unsubscribe|prefs|test|scan]`;
+- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|followup|followup-done|subscribe|unsubscribe|prefs|test|scan]`;
   every call verifies the Identity token and Lead Alerts access.
 - `netlify/functions/lead-alerts-scan.mjs` — scheduled `*/2 * * * *`.
-- `netlify/functions/_shared/lead-alerts.mjs` — sources, de-dupe, push, hours/digest, storage.
+- `netlify/functions/_shared/lead-alerts.mjs` — sources, de-dupe, push, hours/digest, follow-ups (playbook
+  tracks, HubSpot tasks, due pushes, task sync), storage.
 - `netlify/functions/_shared/lead-alerts-hours.mjs` — the available-hours rules (pure).
 - Pushes are re-checked against dashboard access at send time; a person who
   loses access has their phones removed. Dead subscriptions (404/410) are removed.

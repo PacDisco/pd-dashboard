@@ -65,3 +65,31 @@ CREATE TABLE IF NOT EXISTS lead_alert_state (
   value       JSONB,
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Follow-ups (see LEAD-ALERTS.md → Follow-ups)
+
+ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_reason TEXT;
+
+ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS lead_alert_followups (
+  id               BIGSERIAL PRIMARY KEY,
+  event_id         TEXT NOT NULL,
+  parent_id        BIGINT,
+  due_at           TIMESTAMPTZ NOT NULL,
+  action           TEXT NOT NULL,
+  note             TEXT,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by       TEXT,
+  created_email    TEXT,
+  notified_at      TIMESTAMPTZ,
+  done_at          TIMESTAMPTZ,
+  done_by          TEXT,
+  done_how         TEXT,
+  hubspot_task_id  TEXT,
+  hubspot_error    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS lead_alert_followups_open_idx ON lead_alert_followups (due_at) WHERE done_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS lead_alert_followups_event_idx ON lead_alert_followups (event_id);

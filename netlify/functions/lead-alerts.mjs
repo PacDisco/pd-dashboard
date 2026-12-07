@@ -4,7 +4,12 @@
 //
 //   GET  /api/lead-alerts               feed (last 7 days), unseen count, stats
 //   POST /api/lead-alerts/seen          "I've opened the app" — clears the bubble
-//   POST /api/lead-alerts/handled       { id, undo? } mark followed up
+//   POST /api/lead-alerts/handled       { id, outcome, next | close }  "Contacted": what happened +
+//                                       the next follow-up { at, action, note } or why there isn't one
+//                                       { id, undo: true } reopens it (and drops the follow-up it set)
+//   POST /api/lead-alerts/followup      { eventId, next | close }  set the next follow-up for a lead
+//                                       that has none (e.g. HubSpot closed it from a logged call)
+//   POST /api/lead-alerts/followup-done { id, outcome, next | close }  a follow-up is done → set the next
 //   POST /api/lead-alerts/subscribe     { subscription } register this phone
 //   POST /api/lead-alerts/unsubscribe   { endpoint }
 //   POST /api/lead-alerts/prefs         { tz, schedule } my available hours (schedule null = 24/7)
@@ -18,6 +23,7 @@ import { verifiedUser, actorName } from "./_shared/identity.mjs";
 import {
   accessChecker, feedFor, markSeen, setHandled, saveSubscription, removeSubscription,
   subscriptionsFor, testPush, savePrefs, runScan, vapidPublicKey, FOLLOW_UP_MIN, REMIND_AFTER_MIN,
+  logContact, setFollowUp, completeFollowUp,
 } from "./_shared/lead-alerts.mjs";
 
 function json(body, status = 200) {
@@ -26,6 +32,8 @@ function json(body, status = 200) {
     headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
   });
 }
+
+const who = (user) => ({ name: actorName(user), email: user.email });
 
 export default async (req) => {
   const user = await verifiedUser(req, "lead-alerts");
@@ -62,9 +70,26 @@ export default async (req) => {
       case "handled": {
         const id = String(body.id || "");
         if (!id) return json({ error: "id required" }, 400);
-        const event = await setHandled(id, actorName(user), !!body.undo);
-        if (!event) return json({ error: "Not found" }, 404);
-        return json({ ok: true, event });
+        if (body.undo) {
+          const event = await setHandled(id, actorName(user), true);
+          if (!event) return json({ error: "Not found" }, 404);
+          return json({ ok: true, event });
+        }
+        // Every contact sets the next follow-up or says why there isn't one.
+        const r = await logContact(id, { outcome: body.outcome, next: body.next, close: body.close }, who(user));
+        return json({ ok: true, ...r });
+      }
+
+      case "followup": {
+        const id = String(body.eventId || "");
+        if (!id) return json({ error: "eventId required" }, 400);
+        return json({ ok: true, ...(await setFollowUp(id, { next: body.next, close: body.close }, who(user))) });
+      }
+
+      case "followup-done": {
+        const id = String(body.id || "");
+        if (!id) return json({ error: "id required" }, 400);
+        return json({ ok: true, ...(await completeFollowUp(id, { outcome: body.outcome, next: body.next, close: body.close }, who(user))) });
       }
 
       case "subscribe":

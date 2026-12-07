@@ -50,6 +50,75 @@ export const TYPES = {
   new_lead:      { label: "New lead",              short: "New lead",    rank: 3, digest: ["new lead", "new leads"] },
 };
 
+// ── follow-ups (the admissions playbook) ────────────────────────────────────
+// Every contact ends by setting the next follow-up, or by saying why there
+// isn't one. Tapping "Contacted" asks what happened and when to follow up next;
+// the follow-up is stored here, mirrored as a HubSpot task, and pushed to the
+// advisor when it comes due (inside their hours).
+
+export const OUTCOMES = ["Texted", "Called, no answer", "Left voicemail", "Spoke to them", "They replied", "Emailed"];
+export const NEXT_ACTIONS = ["Call", "Text", "Call + text", "Call parent", "Text parent", "Email"];
+export const CLOSE_REASONS = ["Interview booked", "Applied", "Paid", "Not interested", "Unresponsive (day 14)", "Out of market", "Wrong number"];
+
+// The tracks in the "Lead follow-up playbook" doc. `day` counts from when the
+// alert came in. Track A: new lead, quiz. B: application started, not finished.
+// C: application done, fee not paid.
+export const TRACKS = {
+  A: { name: "New lead", steps: [
+    { day: 0, action: "Text" }, { day: 1, action: "Call + text" }, { day: 3, action: "Text" },
+    { day: 7, action: "Call" }, { day: 10, action: "Text", note: "Closing text" }, { day: 14, action: "Close", note: "No reply: mark Unresponsive" },
+  ] },
+  B: { name: "Application started", steps: [
+    { day: 0, action: "Text" }, { day: 1, action: "Call", note: "Offer to help finish it" }, { day: 3, action: "Text" },
+    { day: 7, action: "Call" }, { day: 10, action: "Text", note: "Closing text" }, { day: 14, action: "Close", note: "No reply: mark Unresponsive" },
+  ] },
+  C: { name: "Application done, fee not paid", steps: [
+    { day: 0, action: "Call + text" }, { day: 1, action: "Text parent", note: "Text or call the parent" },
+    { day: 3, action: "Call", note: "Ask what's in the way" }, { day: 7, action: "Call parent", note: "Call the student and the parent" },
+    { day: 12, action: "Text", note: "Keep it open?" }, { day: 14, action: "Close", note: "Keep open with a date, or withdraw with a reason" },
+  ] },
+};
+export const TRACK_FOR = { new_lead: "A", quiz: "A", app_started: "B", app_submitted: "C" };
+
+/**
+ * The playbook's next step for an alert of `type` that came in at
+ * `occurredMs`, done at `nowMs`: the first step on a later day than today
+ * (day 0 = the day it came in). Returns { track, day, action, note, label }
+ * or null once the track is over.
+ */
+export function suggestNext(type, occurredMs, nowMs = Date.now()) {
+  const key = TRACK_FOR[type] || "A";
+  const elapsed = Math.max(0, Math.floor((nowMs - occurredMs) / 86_400_000));
+  const step = TRACKS[key].steps.find((s) => s.day > elapsed);
+  if (!step) return null;
+  const label = `Day ${step.day} · ${step.action === "Close" ? "Decide" : step.action}${step.note ? ` — ${step.note}` : ""}`;
+  return { track: key, trackName: TRACKS[key].name, day: step.day, action: step.action, note: step.note || "", label };
+}
+
+/**
+ * Check what the app sends when someone logs a contact. Exactly one of
+ * `next` ({ at, action, note }) or `close` (a reason) is required.
+ */
+export function validateContact({ outcome, next, close } = {}, { now = Date.now(), needOutcome = true } = {}) {
+  const bad = (m) => Object.assign(new Error(m), { status: 400 });
+  const o = clean(outcome);
+  if (needOutcome && !OUTCOMES.includes(o)) throw bad("Choose what happened.");
+  const c = clean(close);
+  if (c && next) throw bad("Set a next follow-up or close it, not both.");
+  if (c) {
+    if (!CLOSE_REASONS.includes(c)) throw bad("Unknown reason.");
+    return { outcome: o, close: c, next: null };
+  }
+  if (!next) throw bad("Set the next follow-up, or say why there isn't one.");
+  const at = Date.parse(next.at);
+  if (!Number.isFinite(at)) throw bad("Pick a date and time for the next follow-up.");
+  if (at < now - 10 * 60_000) throw bad("The next follow-up is in the past.");
+  if (at > now + 120 * 86_400_000) throw bad("The next follow-up is more than 4 months away.");
+  const action = clean(next.action);
+  if (!NEXT_ACTIONS.includes(action)) throw bad("Choose what the next follow-up is.");
+  return { outcome: o, close: null, next: { at: new Date(at).toISOString(), action, note: clean(next.note).slice(0, 1000) } };
+}
+
 export const FOLLOW_UP_MIN = 60;                                   // the promise
 export const REMIND_AFTER_MIN = num(process.env.LEAD_ALERTS_REMIND_MIN, 45); // 0 = off
 export const LOOKBACK_HOURS = 24;     // how far back each scan looks (covers outages)
@@ -142,6 +211,27 @@ export const SCHEMA_SQL = [
      value       JSONB,
      updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
    )`,
+  `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_reason TEXT`,
+  `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ`,
+  `CREATE TABLE IF NOT EXISTS lead_alert_followups (
+     id               BIGSERIAL PRIMARY KEY,
+     event_id         TEXT NOT NULL,
+     parent_id        BIGINT,
+     due_at           TIMESTAMPTZ NOT NULL,
+     action           TEXT NOT NULL,
+     note             TEXT,
+     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+     created_by       TEXT,
+     created_email    TEXT,
+     notified_at      TIMESTAMPTZ,
+     done_at          TIMESTAMPTZ,
+     done_by          TEXT,
+     done_how         TEXT,
+     hubspot_task_id  TEXT,
+     hubspot_error    TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS lead_alert_followups_open_idx ON lead_alert_followups (due_at) WHERE done_at IS NULL`,
+  `CREATE INDEX IF NOT EXISTS lead_alert_followups_event_idx ON lead_alert_followups (event_id)`,
 ];
 
 let _schemaReady = null;
@@ -316,6 +406,73 @@ async function hs(pathname, body) {
   });
   if (!res.ok) throw new Error(`HubSpot ${pathname}: HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
   return res.json();
+}
+
+async function hsReq(method, pathname, body) {
+  const token = hsToken();
+  if (!token) throw new Error("HUBSPOT_TOKEN not set");
+  const res = await _fetch(`https://api.hubapi.com${pathname}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(7000),
+  });
+  if (res.status === 204) return null;
+  if (!res.ok) throw new Error(`HubSpot ${method} ${pathname}: HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
+  return res.json().catch(() => null);
+}
+
+// HubSpot owner id for a dashboard user's email (cached per instance).
+const _owners = new Map();
+export async function hubspotOwnerId(email) {
+  const key = clean(email).toLowerCase();
+  if (!key) return null;
+  if (_owners.has(key)) return _owners.get(key);
+  let id = null;
+  try {
+    const r = await hsReq("GET", `/crm/v3/owners/?email=${encodeURIComponent(key)}&limit=1`);
+    id = r?.results?.[0]?.id ? String(r.results[0].id) : null;
+  } catch (e) { console.warn("[lead-alerts] owner lookup:", e.message); }
+  _owners.set(key, id);
+  return id;
+}
+
+const TASK_TYPE = { Call: "CALL", "Call + text": "CALL", "Call parent": "CALL", Email: "EMAIL" };
+
+/** Create the HubSpot task for a follow-up, on the contact, owned by the advisor. Returns the task id. */
+export async function createHubspotTask({ contactId, name, dueAt, action, note, outcome, label, ownerEmail }) {
+  const ownerId = await hubspotOwnerId(ownerEmail);
+  const body = [note, outcome ? `Last contact: ${outcome}.` : "", label ? `Playbook: ${label}.` : "", "Set in Lead Alerts."]
+    .filter(Boolean).join("\n");
+  const r = await hsReq("POST", "/crm/v3/objects/tasks", {
+    properties: {
+      hs_timestamp: dueAt,
+      hs_task_subject: `${action}: ${name || "lead"}`,
+      hs_task_body: body,
+      hs_task_status: "NOT_STARTED",
+      hs_task_type: TASK_TYPE[action] || "TODO",
+      hs_task_priority: "HIGH",
+      ...(ownerId ? { hubspot_owner_id: ownerId } : {}),
+    },
+    associations: [{ to: { id: String(contactId) }, types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 204 }] }],
+  });
+  return r?.id ? String(r.id) : null;
+}
+
+export async function completeHubspotTask(taskId) {
+  return hsReq("PATCH", `/crm/v3/objects/tasks/${encodeURIComponent(taskId)}`, { properties: { hs_task_status: "COMPLETED" } });
+}
+
+export async function deleteHubspotTask(taskId) {
+  return hsReq("DELETE", `/crm/v3/objects/tasks/${encodeURIComponent(taskId)}`);
+}
+
+/** taskId → hs_task_status, for tasks that still exist. */
+export async function hubspotTaskStatuses(ids) {
+  const list = [...new Set(ids.filter(Boolean))].slice(0, 100);
+  if (!list.length) return new Map();
+  const r = await hsReq("POST", "/crm/v3/objects/tasks/batch/read", { inputs: list.map((id) => ({ id })), properties: ["hs_task_status"] });
+  return new Map((r?.results || []).map((t) => [String(t.id), clean(t.properties?.hs_task_status)]));
 }
 
 const LEAD_PROPS = ["email", "firstname", "lastname", "phone", "mobilephone", "recent_conversion_event_name", "hs_analytics_source"];
@@ -830,6 +987,13 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
   try { await reminderPass(now, report); }
   catch (e) { report.errors.push(`reminders: ${e.message}`); }
 
+  // 9. Follow-ups: tasks ticked off in HubSpot are done here too, then ping
+  //    the ones that just came due.
+  try { await taskSyncPass(report); }
+  catch (e) { report.errors.push(`task sync: ${e.message}`); }
+  try { await followUpPass(now, report); }
+  catch (e) { report.errors.push(`follow-ups: ${e.message}`); }
+
   if (report.errors.length) log.warn?.("[lead-alerts] scan errors:", report.errors.join(" | "));
   return report;
 }
@@ -852,22 +1016,33 @@ export function toClient(r) {
     handledAt: iso(r.handled_at),
     handledBy: r.handled_by || "",
     handledHow: r.handled_how || "",
+    closedReason: r.closed_reason || "",
   };
 }
 
 export async function feedFor(email, now = Date.now()) {
   await ensureSchema();
   const key = clean(email).toLowerCase();
-  const [rows, seenRows, prefs] = await Promise.all([
-    q(`SELECT * FROM lead_alert_events
-        WHERE occurred_at > now() - interval '${FEED_DAYS} days'
-        ORDER BY occurred_at DESC LIMIT 300`),
+  // Last 7 days, plus older alerts whose follow-ups are still running.
+  const [rows, seenRows, prefs, since] = await Promise.all([
+    q(`SELECT * FROM lead_alert_events e
+        WHERE e.occurred_at > now() - interval '${FEED_DAYS} days'
+           OR (e.closed_reason IS NULL AND EXISTS (
+                SELECT 1 FROM lead_alert_followups f WHERE f.event_id = e.id
+                   AND (f.done_at IS NULL OR f.done_at > now() - interval '${FEED_DAYS} days')))
+        ORDER BY e.occurred_at DESC LIMIT 300`),
     q(`SELECT seen_at FROM lead_alert_seen WHERE email = $1`, [key]),
     prefsFor(key, now),
+    followUpsSince(),
   ]);
+  const fus = rows.length ? await q(
+    `SELECT * FROM lead_alert_followups WHERE event_id = ANY($1::text[]) AND done_how IS DISTINCT FROM '${CANCELLED}'
+      ORDER BY due_at`, [rows.map((r) => r.id)]) : [];
   const seenAt = seenRows[0]?.seen_at ? iso(seenRows[0].seen_at) : null;
   const events = rows.map(toClient);
+  const rowById = new Map(rows.map((r) => [r.id, r]));
   const seenMs = seenAt ? Date.parse(seenAt) : -Infinity;
+  const followUps = [];
   for (const e of events) {
     e.isNew = Date.parse(e.detectedAt) > seenMs;
     // The hour starts when this person's hours do: something that came in at
@@ -877,8 +1052,31 @@ export async function feedFor(email, now = Date.now()) {
     e.clockStartAt = new Date(start).toISOString();
     e.dueAt = new Date(start + FOLLOW_UP_MIN * 60_000).toISOString();
     e.offHours = start > occurred + 60_000;
+    // Follow-ups: the next one, how many steps so far, and whether this lead
+    // has been left without one (contacted — e.g. a call HubSpot logged — but
+    // no next follow-up and not closed).
+    const mine = fus.filter((f) => f.event_id === e.id);
+    const open = mine.filter((f) => !f.done_at);
+    for (const f of open) followUps.push(followUpToClient(f, rowById.get(e.id)));
+    e.nextFollowUp = open[0] ? { id: String(open[0].id), dueAt: iso(open[0].due_at), action: open[0].action } : null;
+    e.followUpCount = mine.length;
+    const lastDone = Math.max(Date.parse(e.handledAt || 0) || 0, ...mine.filter((f) => f.done_at).map((f) => Date.parse(iso(f.done_at))));
+    e.needsFollowUp = !!e.handledAt && !e.closedReason && !open.length && lastDone >= since;
+    e.suggest = suggestNext(e.type, occurred, now);
   }
-  return { events, seenAt, newCount: events.filter((e) => e.isNew).length, stats: stats(events, now), prefs };
+  followUps.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
+  for (const f of followUps) {
+    const ev = events.find((e) => e.id === f.eventId);
+    f.suggest = ev?.suggest || null;
+  }
+  const recent = events.filter((e) => Date.parse(e.occurredAt) > now - FEED_DAYS * 86_400_000);
+  const st = stats(recent, now);
+  st.followUpsDue = followUps.filter((f) => Date.parse(f.dueAt) <= now).length;
+  st.needsFollowUp = events.filter((e) => e.needsFollowUp).length;
+  return {
+    events, followUps, seenAt, newCount: events.filter((e) => e.isNew).length, stats: st, prefs,
+    playbook: { outcomes: OUTCOMES, actions: NEXT_ACTIONS, closeReasons: CLOSE_REASONS },
+  };
 }
 
 export function stats(events, now = Date.now()) {
@@ -902,13 +1100,244 @@ export async function markSeen(email) {
 
 export async function setHandled(id, by, undo = false) {
   await ensureSchema();
+  if (undo) await cancelFirstFollowUps(id);
   const rows = undo
-    ? await q(`UPDATE lead_alert_events SET handled_at = NULL, handled_by = NULL, handled_how = NULL WHERE id = $1 RETURNING *`, [id])
+    ? await q(`UPDATE lead_alert_events SET handled_at = NULL, handled_by = NULL, handled_how = NULL, closed_reason = NULL, closed_at = NULL
+                WHERE id = $1 RETURNING *`, [id])
     : await q(`UPDATE lead_alert_events SET handled_at = now(), handled_by = $2, handled_how = 'Marked contacted'
                 WHERE id = $1 AND handled_at IS NULL RETURNING *`, [id, by]);
   if (rows[0]) return toClient(rows[0]);
   const cur = await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [id]);
   return cur[0] ? toClient(cur[0]) : null;
+}
+
+// ── follow-ups ──────────────────────────────────────────────────────────────
+
+const CANCELLED = "Cancelled (undo)";
+const notFound = () => Object.assign(new Error("Not found"), { status: 404 });
+
+// The HubSpot contact for an alert; looks it up by email (and remembers it)
+// when pd-apply hadn't synced the contact yet.
+async function contactIdFor(ev) {
+  if (ev.contact_id) return String(ev.contact_id);
+  if (!ev.email || !hsToken()) return null;
+  try {
+    const f = (await hubspotByEmail([ev.email])).get(clean(ev.email).toLowerCase());
+    if (!f) return null;
+    await q(`UPDATE lead_alert_events SET contact_id = $2, phone = coalesce(nullif(phone, ''), $3) WHERE id = $1`, [ev.id, f.id, f.phone || null]);
+    ev.contact_id = f.id;
+    return f.id;
+  } catch { return null; }
+}
+
+async function addFollowUp(ev, next, { outcome, user, parentId = null, now = Date.now() }) {
+  const row = (await q(
+    `INSERT INTO lead_alert_followups (event_id, parent_id, due_at, action, note, created_by, created_email)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+    [ev.id, parentId, next.at, next.action, next.note || null, user.name || null, clean(user.email).toLowerCase() || null]))[0];
+  // Mirror it as a HubSpot task on the contact, owned by the advisor. A
+  // HubSpot failure never loses the follow-up: it still lives (and pings) here.
+  if (hsToken()) {
+    try {
+      const contactId = await contactIdFor(ev);
+      if (!contactId) throw new Error("No HubSpot contact for this lead yet");
+      const s = suggestNext(ev.type, Date.parse(iso(ev.occurred_at)), now);
+      const taskId = await createHubspotTask({
+        contactId, name: ev.name || ev.email, dueAt: next.at, action: next.action, note: next.note,
+        outcome, label: s && s.action === next.action ? s.label : "", ownerEmail: user.email,
+      });
+      await q(`UPDATE lead_alert_followups SET hubspot_task_id = $2 WHERE id = $1`, [row.id, taskId]);
+      row.hubspot_task_id = taskId;
+    } catch (e) {
+      console.warn("[lead-alerts] HubSpot task:", e.message);
+      await q(`UPDATE lead_alert_followups SET hubspot_error = $2 WHERE id = $1`, [row.id, String(e.message).slice(0, 300)]);
+      row.hubspot_error = e.message;
+    }
+  }
+  return row;
+}
+
+async function closeEvent(id, reason) {
+  await q(`UPDATE lead_alert_events SET closed_reason = $2, closed_at = now() WHERE id = $1`, [id, reason]);
+}
+
+async function finishTask(taskId) {
+  if (!taskId || !hsToken()) return;
+  try { await completeHubspotTask(taskId); } catch (e) { console.warn("[lead-alerts] complete task:", e.message); }
+}
+
+/** Mark open follow-ups of this alert done (the contact just logged covers them). */
+async function completeOpenFollowUps(eventId, how, by) {
+  const done = await q(`UPDATE lead_alert_followups SET done_at = now(), done_by = $3, done_how = $2
+                         WHERE event_id = $1 AND done_at IS NULL RETURNING hubspot_task_id`, [eventId, how, by]);
+  for (const d of done) await finishTask(d.hubspot_task_id);
+}
+
+/** Undo of "Contacted": drop the follow-up it created (and its HubSpot task). */
+async function cancelFirstFollowUps(eventId) {
+  const gone = await q(`UPDATE lead_alert_followups SET done_at = now(), done_how = $2
+                         WHERE event_id = $1 AND parent_id IS NULL AND done_at IS NULL RETURNING hubspot_task_id`, [eventId, CANCELLED]);
+  for (const g of gone) {
+    if (!g.hubspot_task_id || !hsToken()) continue;
+    try { await deleteHubspotTask(g.hubspot_task_id); } catch (e) { console.warn("[lead-alerts] delete task:", e.message); }
+  }
+}
+
+/**
+ * "Contacted" on an alert: what happened, plus the next follow-up or why
+ * there isn't one. Works on an open alert and on one HubSpot already closed
+ * (a logged Aircall call) that still needs its next follow-up.
+ */
+export async function logContact(eventId, input, user, now = Date.now()) {
+  await ensureSchema();
+  const v = validateContact(input, { now });
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
+  if (!ev) throw notFound();
+  const by = user.name || user.email;
+  await q(`UPDATE lead_alert_events SET handled_at = now(), handled_by = $2, handled_how = $3 WHERE id = $1 AND handled_at IS NULL`,
+    [eventId, by, v.outcome]);
+  await completeOpenFollowUps(eventId, v.outcome, by);
+  if (v.close) await closeEvent(eventId, v.close);
+  else await q(`UPDATE lead_alert_events SET closed_reason = NULL, closed_at = NULL WHERE id = $1`, [eventId]);
+  const fu = v.next ? await addFollowUp(ev, v.next, { outcome: v.outcome, user, now }) : null;
+  return { event: toClient((await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0]), followUp: fu ? followUpToClient(fu, ev) : null };
+}
+
+/** A follow-up is done: what happened, then the next one (or close). */
+export async function completeFollowUp(id, input, user, now = Date.now()) {
+  await ensureSchema();
+  const v = validateContact(input, { now });
+  const by = user.name || user.email;
+  const fu = (await q(`UPDATE lead_alert_followups SET done_at = now(), done_by = $2, done_how = $3
+                        WHERE id = $1 AND done_at IS NULL RETURNING *`, [Number(id) || 0, by, v.outcome]))[0];
+  if (!fu) {
+    const cur = (await q(`SELECT done_at FROM lead_alert_followups WHERE id = $1`, [Number(id) || 0]))[0];
+    if (!cur) throw notFound();
+    throw Object.assign(new Error("That follow-up is already done."), { status: 409 });
+  }
+  await finishTask(fu.hubspot_task_id);
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [fu.event_id]))[0];
+  if (v.close) await closeEvent(fu.event_id, v.close);
+  const next = v.next ? await addFollowUp(ev, v.next, { outcome: v.outcome, user, parentId: fu.id, now }) : null;
+  return { followUp: next ? followUpToClient(next, ev) : null };
+}
+
+/**
+ * Set the next follow-up (or close) for an alert that has none — e.g. HubSpot
+ * closed it from a logged call, or its last follow-up was ticked off in HubSpot.
+ */
+export async function setFollowUp(eventId, input, user, now = Date.now()) {
+  await ensureSchema();
+  const v = validateContact(input, { now, needOutcome: false });
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
+  if (!ev) throw notFound();
+  const open = await q(`SELECT 1 FROM lead_alert_followups WHERE event_id = $1 AND done_at IS NULL`, [eventId]);
+  if (open.length) throw Object.assign(new Error("This lead already has a follow-up set."), { status: 409 });
+  if (!ev.handled_at) {
+    await q(`UPDATE lead_alert_events SET handled_at = now(), handled_by = $2, handled_how = 'Marked contacted' WHERE id = $1 AND handled_at IS NULL`,
+      [eventId, user.name || user.email]);
+  }
+  if (v.close) { await closeEvent(eventId, v.close); return { followUp: null }; }
+  const fu = await addFollowUp(ev, v.next, { outcome: "", user, now });
+  return { followUp: followUpToClient(fu, ev) };
+}
+
+export function followUpToClient(f, ev = {}) {
+  return {
+    id: String(f.id),
+    eventId: f.event_id,
+    dueAt: iso(f.due_at),
+    action: f.action,
+    note: f.note || "",
+    createdAt: iso(f.created_at),
+    createdBy: f.created_by || "",
+    doneAt: iso(f.done_at),
+    doneBy: f.done_by || "",
+    doneHow: f.done_how || "",
+    hubspotTask: !!f.hubspot_task_id,
+    hubspotError: f.hubspot_error || "",
+    name: ev.name || "",
+    email: ev.email || "",
+    phone: ev.phone || "",
+    type: ev.type || "",
+    label: (TYPES[ev.type] || {}).label || "",
+    detail: ev.detail || "",
+    hubspotUrl: hubspotUrl(ev.contact_id),
+    occurredAt: iso(ev.occurred_at),
+  };
+}
+
+/** Notification for follow-ups that just came due. */
+export function buildFollowUpPush(list, badge) {
+  if (list.length === 1) {
+    const f = list[0];
+    return {
+      title: `Follow-up due: ${f.name || f.email || "a lead"}`,
+      body: `${f.action}${f.note ? " — " + f.note : ""}`,
+      tag: `fu-${f.id}`, url: `/lead-alerts/#fu-${f.id}`, badge, renotify: true,
+    };
+  }
+  const names = list.slice(0, 4).map((f) => f.name || f.email).filter(Boolean);
+  return {
+    title: `${list.length} follow-ups due`,
+    body: names.join(", ") + (list.length > names.length ? ` +${list.length - names.length} more` : ""),
+    tag: `fu-batch-${Date.now()}`, url: "/lead-alerts/#followups", badge, renotify: true,
+  };
+}
+
+/**
+ * Push each follow-up once when it comes due, to the person who set it, only
+ * inside their hours (one that came due overnight pings when they start).
+ */
+async function followUpPass(now, report) {
+  const due = await q(
+    `SELECT f.*, e.name, e.email FROM lead_alert_followups f JOIN lead_alert_events e ON e.id = f.event_id
+      WHERE f.done_at IS NULL AND f.notified_at IS NULL AND f.due_at <= $1 AND f.due_at > $2
+      ORDER BY f.due_at`, [new Date(now).toISOString(), new Date(now - 3 * 86_400_000).toISOString()]);
+  if (!due.length) return;
+  const byOwner = new Map();
+  for (const f of due) {
+    const k = clean(f.created_email).toLowerCase();
+    if (!byOwner.has(k)) byOwner.set(k, []);
+    byOwner.get(k).push(f);
+  }
+  const prefs = await loadPrefs([...byOwner.keys()].filter(Boolean));
+  for (const [email, list] of byOwner) {
+    const p = prefs.get(email);
+    if (p && !isAvailable(p.schedule, p.tz, now)) continue;
+    const claimed = await q(`UPDATE lead_alert_followups SET notified_at = now() WHERE id = ANY($1::bigint[]) AND notified_at IS NULL RETURNING id`,
+      [list.map((f) => f.id)]);
+    const ids = new Set(claimed.map((r) => String(r.id)));
+    const mine = list.filter((f) => ids.has(String(f.id)));
+    if (!mine.length) continue;
+    await pushToAll((em, badge) => buildFollowUpPush(mine, badge), { onlyEmail: email || null, now });
+    report.followUpsDue = (report.followUpsDue || 0) + mine.length;
+  }
+}
+
+/** A follow-up whose HubSpot task was completed in HubSpot is done here too. */
+async function taskSyncPass(report) {
+  if (!hsToken()) return;
+  const open = await q(`SELECT id, hubspot_task_id FROM lead_alert_followups
+                         WHERE done_at IS NULL AND hubspot_task_id IS NOT NULL ORDER BY due_at LIMIT 100`);
+  if (!open.length) return;
+  const st = await hubspotTaskStatuses(open.map((o) => o.hubspot_task_id));
+  for (const o of open) {
+    if (st.get(String(o.hubspot_task_id)) !== "COMPLETED") continue;
+    await q(`UPDATE lead_alert_followups SET done_at = now(), done_by = 'HubSpot', done_how = 'Task completed in HubSpot'
+              WHERE id = $1 AND done_at IS NULL`, [o.id]);
+    report.tasksCompleted = (report.tasksCompleted || 0) + 1;
+  }
+}
+
+// Alerts handled before follow-ups existed don't ask for one.
+async function followUpsSince() {
+  const rows = await q(`SELECT value FROM lead_alert_state WHERE key = 'followups_since'`);
+  if (rows[0]?.value?.at) return Date.parse(rows[0].value.at);
+  const at = new Date().toISOString();
+  await q(`INSERT INTO lead_alert_state (key, value) VALUES ('followups_since', $1::jsonb) ON CONFLICT (key) DO NOTHING`, [JSON.stringify({ at })]);
+  const again = await q(`SELECT value FROM lead_alert_state WHERE key = 'followups_since'`);
+  return Date.parse(again[0]?.value?.at || at);
 }
 
 export async function saveSubscription(email, roles, sub, ua) {

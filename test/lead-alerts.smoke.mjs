@@ -28,17 +28,35 @@ const db = {
     { id: "app1:d", type: "app_started", label: "Application started", occurredAt: min(200), detectedAt: min(199), name: "Ana Ruiz", email: "ana@example.com", phone: "", detail: "Fall 2027", source: "", hubspotUrl: null, handledAt: min(180), handledBy: "Megan", handledHow: "Marked contacted" },
   ],
   calls: [],
+  followUps: [],
   prefs: { tz: null, schedule: null, always: true, availableNow: true, nextChangeAt: null },
 };
 // One that came in overnight while she was off: its hour starts at 9am tomorrow-ish.
 const later = new Date(Date.now() + 5 * 3600_000).toISOString();
+// Contacted earlier through Aircall: HubSpot closed it, but no next follow-up was set.
+db.events.push({ id: "hs:auto", type: "new_lead", label: "New lead", occurredAt: min(300), detectedAt: min(299), name: "Ari Auto", email: "ari@example.com", phone: "+1 555 0500", detail: "", source: "", hubspotUrl: null,
+  handledAt: min(280), handledBy: "HubSpot", handledHow: "Contact logged in HubSpot", needs: true });
 db.events.push({ id: "quiz:night", type: "quiz", label: "Quiz completed", occurredAt: min(10), detectedAt: min(31), name: "Nora Night", email: "nora@example.com", phone: "", detail: "", source: "", hubspotUrl: null,
   offHours: true, clockStartAt: later, dueAt: new Date(Date.parse(later) + 3600_000).toISOString() });
+const suggest = (type) => type === "app_submitted"
+  ? { track: "C", trackName: "Application done, fee not paid", day: 1, action: "Text parent", note: "Text or call the parent", label: "Day 1 · Text parent — Text or call the parent" }
+  : { track: "A", trackName: "New lead", day: 1, action: "Call + text", note: "", label: "Day 1 · Call + text" };
 function feed() {
   const seen = Date.parse(db.seenAt);
-  const events = db.events.map((e) => ({ handledAt: null, handledBy: "", handledHow: "", ...e, isNew: Date.parse(e.detectedAt) > seen }));
+  const events = db.events.map((e) => {
+    const open = db.followUps.filter((f) => f.eventId === e.id && !f.doneAt);
+    return { handledAt: null, handledBy: "", handledHow: "", closedReason: "", ...e, isNew: Date.parse(e.detectedAt) > seen,
+      nextFollowUp: open[0] ? { id: open[0].id, dueAt: open[0].dueAt, action: open[0].action } : null,
+      needsFollowUp: !!e.handledAt && !e.closedReason && !open.length && (!!e.needs || db.followUps.some((f) => f.eventId === e.id)),
+      suggest: suggest(e.type) };
+  });
   const open = events.filter((e) => !e.handledAt);
-  return { events, seenAt: db.seenAt, newCount: events.filter((e) => e.isNew).length,
+  const followUps = db.followUps.filter((f) => !f.doneAt).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))
+    .map((f) => { const e = db.events.find((x) => x.id === f.eventId); return { ...f, name: e.name, email: e.email, phone: e.phone, type: e.type, label: e.label, detail: e.detail, hubspotUrl: e.hubspotUrl, occurredAt: e.occurredAt, suggest: suggest(e.type) }; });
+  return { events, followUps, seenAt: db.seenAt, newCount: events.filter((e) => e.isNew).length,
+    playbook: { outcomes: ["Texted", "Called, no answer", "Left voicemail", "Spoke to them", "They replied", "Emailed"],
+      actions: ["Call", "Text", "Call + text", "Call parent", "Text parent", "Email"],
+      closeReasons: ["Interview booked", "Applied", "Paid", "Not interested", "Unresponsive (day 14)", "Out of market", "Wrong number"] },
     stats: { open: open.length, overdue: open.filter((e) => Date.now() - Date.parse(e.occurredAt) > 3600_000).length, medianMinutes: 20, withinHourPct: 100, handled: 1 },
     prefs: db.prefs, me: { email: "advisor@pacificdiscovery.org", isAdmin: true }, devices: db.calls.filter((c) => c.path.endsWith("/subscribe")).length ? 1 : 0,
     vapidPublicKey: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U",
@@ -56,10 +74,35 @@ const server = http.createServer(async (req, res) => {
     if (req.headers.authorization !== "Bearer test-jwt") return send(401, { error: "Not signed in" });
     if (url.pathname === "/api/lead-alerts" && req.method === "GET") return send(200, feed());
     if (url.pathname === "/api/lead-alerts/seen") { db.seenAt = new Date().toISOString(); return send(200, { ok: true }); }
+    const addFu = (eventId, next, parent = null) => {
+      const f = { id: String(db.followUps.length + 1), eventId, parent, dueAt: next.at, action: next.action, note: next.note || "", doneAt: null, hubspotTask: true, hubspotError: "" };
+      db.followUps.push(f); return f;
+    };
     if (url.pathname === "/api/lead-alerts/handled") {
       const e = db.events.find((x) => x.id === json.id);
-      Object.assign(e, json.undo ? { handledAt: null, handledBy: "", handledHow: "" } : { handledAt: new Date().toISOString(), handledBy: "Advisor", handledHow: "Marked contacted" });
-      return send(200, { ok: true, event: { ...e, isNew: false } });
+      if (json.undo) {
+        Object.assign(e, { handledAt: null, handledBy: "", handledHow: "", closedReason: "" });
+        db.followUps = db.followUps.filter((f) => f.eventId !== e.id);
+        return send(200, { ok: true, event: e });
+      }
+      if (!json.outcome) return send(400, { error: "Choose what happened." });
+      if (!json.next && !json.close) return send(400, { error: "Set the next follow-up, or say why there isn't one." });
+      Object.assign(e, { handledAt: e.handledAt || new Date().toISOString(), handledBy: e.handledBy || "Advisor", handledHow: json.outcome, closedReason: json.close || "" });
+      const f = json.next ? addFu(e.id, json.next) : null;
+      return send(200, { ok: true, event: e, followUp: f });
+    }
+    if (url.pathname === "/api/lead-alerts/followup") {
+      const e = db.events.find((x) => x.id === json.eventId);
+      e.needs = false;
+      if (json.close) { e.closedReason = json.close; return send(200, { ok: true, followUp: null }); }
+      return send(200, { ok: true, followUp: addFu(e.id, json.next) });
+    }
+    if (url.pathname === "/api/lead-alerts/followup-done") {
+      const f = db.followUps.find((x) => x.id === json.id);
+      f.doneAt = new Date().toISOString(); f.doneHow = json.outcome;
+      const e = db.events.find((x) => x.id === f.eventId);
+      if (json.close) { e.closedReason = json.close; return send(200, { ok: true, followUp: null }); }
+      return send(200, { ok: true, followUp: addFu(e.id, json.next, f.id) });
     }
     if (url.pathname === "/api/lead-alerts/subscribe") return send(200, { ok: true });
     if (url.pathname === "/api/lead-alerts/prefs") {
@@ -126,10 +169,12 @@ test("feed: red bubble counts what's new since last open; overdue is flagged; ol
   assert.equal(await page.textContent("#bubble"), "2");
   assert.equal(await page.isVisible("#bubble"), true);
   const names = await page.$$eval(".card .name", (els) => els.map((e) => e.textContent));
-  assert.deepEqual(names, ["Kai Moana", "Sam Lee", "Jane Doe", "Nora Night"], "soonest due first; the off-hours one last");
+  assert.deepEqual(names, ["Kai Moana", "Sam Lee", "Jane Doe", "Nora Night", "Ari Auto"], "soonest due first; the off-hours one, then leads still needing a next follow-up");
   assert.match(await page.textContent("#ev-quiz\\:night .clock"), /Came in off-hours · due/);
   assert.equal(await page.isVisible("#ev-quiz\\:night .chip.off"), true);
-  assert.equal(await page.$$eval(".card.overdue", (els) => els.length), 1);
+  assert.equal(await page.$$eval(".card.overdue", (els) => els.length), 2, "the overdue alert + the lead with no next follow-up");
+  assert.match(await page.textContent("#ev-hs\\:auto"), /No next follow-up set/);
+  assert.equal(await page.textContent("#ev-hs\\:auto [data-setfu]"), "Set follow-up");
   assert.match(await page.textContent("#ev-hs\\:c .clock"), /Overdue by/);
   assert.match(await page.textContent("#ev-app2\\:a .clock"), /min left · follow up by/);
   assert.equal(await page.$$eval(".newdot", (els) => els.length), 2);
@@ -171,19 +216,90 @@ test("Copy number and Open Aircall (Android launches the Aircall app by package)
   await ctx.close();
 });
 
-test("Contacted moves a card to Done; Undo brings it back", async () => {
+test("Contacted asks what happened and the next follow-up (playbook pre-filled); Undo brings it back", async () => {
   const { ctx, page } = await phone();
   await page.goto(`${ORIGIN}/lead-alerts/`);
   await page.waitForSelector(".card");
-  await page.click("#ev-quiz\\:b [data-done]");
-  await page.waitForFunction(() => !document.querySelector("#ev-quiz\\:b"));
-  assert.equal(await page.textContent("#nOpen"), "3");
+  await page.click("#ev-app2\\:a [data-done]");
+  await page.waitForSelector("#fuBg:not([hidden])");
+  assert.equal(await page.textContent("#fuTitle"), "What happened?");
+  assert.match(await page.textContent("#fuPlaybook"), /Application done, fee not paid\): Day 1 · Text parent/);
+  assert.equal(await page.textContent("#fuActions .pick.on"), "Text parent", "playbook action pre-selected");
+  assert.match(await page.textContent("#fuWhens .pick.on"), /^Playbook/);
+  assert.match(await page.inputValue("#fuAt"), /^\d{4}-\d{2}-\d{2}T10:00$/, "day-based follow-ups land at 10am");
+  // Can't save without saying what happened.
+  await page.click("#fuSave");
+  assert.equal(await page.textContent("#fuErr"), "Choose what happened.");
+  await page.click('[data-outcome="Called, no answer"]');
+  await page.fill("#fuNote", "Mum is Amy");
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-followup-sheet.png"), fullPage: true });
+  await page.click("#fuSave");
+  await page.waitForSelector("#fuBg", { state: "hidden" });
+  const call = db.calls.filter((c) => c.path === "/api/lead-alerts/handled").pop();
+  assert.equal(call.body.id, "app2:a");
+  assert.equal(call.body.outcome, "Called, no answer");
+  assert.equal(call.body.next.action, "Text parent");
+  assert.equal(call.body.next.note, "Mum is Amy");
+  assert.ok(Date.parse(call.body.next.at) > Date.now());
+  await page.waitForFunction(() => /Saved · next: Text parent/.test(document.querySelector("#toast").textContent));
+  await page.waitForFunction(() => !document.querySelector("#ev-app2\\:a"));
+  assert.equal(await page.textContent("#nFu"), "", "not due yet");
   await page.click('.tab[data-tab="done"]');
-  await page.waitForSelector("#ev-quiz\\:b .clock.ok");
-  assert.match(await page.textContent("#ev-quiz\\:b .clock"), /Marked contacted by Advisor/);
-  await page.click("#ev-quiz\\:b [data-undo]");
-  await page.waitForFunction(() => !document.querySelector("#ev-quiz\\:b"));
-  assert.equal(db.events.find((e) => e.id === "quiz:b").handledAt, null);
+  await page.waitForSelector("#ev-app2\\:a .next");
+  assert.match(await page.textContent("#ev-app2\\:a .next"), /Next: Text parent ·/);
+  await page.click("#ev-app2\\:a [data-undo]");
+  await page.waitForFunction(() => !document.querySelector("#ev-app2\\:a"));
+  assert.equal(db.events.find((e) => e.id === "app2:a").handledAt, null);
+  assert.equal(db.followUps.length, 0, "undo drops the follow-up");
+  await ctx.close();
+});
+
+test("Follow-ups tab: due ones first; Done logs it and closing ends the chain", async () => {
+  db.followUps.push({ id: "50", eventId: "hs:c", parent: null, dueAt: min(30), action: "Call", note: "Ask about spring", doneAt: null, hubspotTask: true, hubspotError: "" });
+  db.followUps.push({ id: "51", eventId: "quiz:b", parent: null, dueAt: new Date(Date.now() + 3 * 86400000).toISOString(), action: "Text", note: "", doneAt: null, hubspotTask: false, hubspotError: "No HubSpot contact for this lead yet" });
+  const { ctx, page } = await phone();
+  await page.goto(`${ORIGIN}/lead-alerts/#fu-50`);
+  await page.waitForSelector("#ev-fu-50");
+  assert.equal(await page.$eval('.tab[data-tab="followups"]', (t) => t.classList.contains("on")), true, "a follow-up notification opens the Follow-ups tab");
+  assert.equal(await page.textContent("#nFu"), "1");
+  const heads = await page.$$eval(".group-h", (els) => els.map((e) => e.textContent));
+  assert.deepEqual(heads, ["Due now · 1", "Coming up · 1"]);
+  assert.match(await page.textContent("#ev-fu-50"), /Ask about spring/);
+  assert.match(await page.textContent("#ev-fu-51"), /Not in HubSpot tasks: No HubSpot contact/);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-followups.png"), fullPage: true });
+  await page.click("#ev-fu-50 [data-fudone]");
+  await page.waitForSelector("#fuBg:not([hidden])");
+  await page.click('[data-outcome="Spoke to them"]');
+  await page.click("#fuNoNext");
+  await page.click("#fuSave");
+  assert.equal(await page.textContent("#fuErr"), "Choose why there's no next follow-up.");
+  await page.click('[data-reason="Interview booked"]');
+  await page.click("#fuSave");
+  await page.waitForSelector("#fuBg", { state: "hidden" });
+  const call = db.calls.filter((c) => c.path === "/api/lead-alerts/followup-done").pop();
+  assert.deepEqual(call.body, { close: "Interview booked", outcome: "Spoke to them", id: "50" });
+  await page.waitForFunction(() => !document.querySelector("#ev-fu-50"));
+  db.followUps = [];
+  await ctx.close();
+});
+
+test("a lead HubSpot closed from a logged call: Set follow-up (no 'what happened' step)", async () => {
+  const { ctx, page } = await phone();
+  await page.goto(`${ORIGIN}/lead-alerts/`);
+  await page.waitForSelector("#ev-hs\\:auto [data-setfu]");
+  await page.click("#ev-hs\\:auto [data-setfu]");
+  await page.waitForSelector("#fuBg:not([hidden])");
+  assert.equal(await page.textContent("#fuTitle"), "Set the next follow-up");
+  assert.equal(await page.isVisible("#fuOutcomeSec"), false);
+  await page.click('[data-when="3"]');
+  await page.click('[data-action="Call"]');
+  await page.click("#fuSave");
+  await page.waitForSelector("#fuBg", { state: "hidden" });
+  const call = db.calls.filter((c) => c.path === "/api/lead-alerts/followup").pop();
+  assert.equal(call.body.eventId, "hs:auto");
+  assert.equal(call.body.next.action, "Call");
+  assert.equal(call.body.outcome, undefined);
+  await page.waitForFunction(() => !document.querySelector("#ev-hs\\:auto"));
   await ctx.close();
 });
 
