@@ -365,6 +365,28 @@ test("iPhone in Safari (not installed) is told to add it to the Home Screen", as
   await ctx.close();
 });
 
+test("duplicates: a lead ad + quiz from one person show as one card; a push for the folded alert opens it", async () => {
+  const dana = { email: "dacloo2@comcast.net", phone: "+14155177303", name: "Dana Dacus-Hare", hubspotUrl: "https://app.hubspot.com/x", source: "" };
+  db.events.push(
+    { id: "hs:dana", type: "new_lead", label: "New lead", occurredAt: min(9), detectedAt: min(9), ...dana, detail: "Facebook Lead Ads: Tier 1 DMA's", source: "Paid social", mergedInto: "quiz:dana" },
+    { id: "quiz:dana", type: "quiz", label: "Quiz completed", occurredAt: min(5), detectedAt: min(5), ...dana, detail: "Result: adventurer",
+      also: [{ id: "hs:dana", type: "new_lead", label: "New lead", detail: "Facebook Lead Ads: Tier 1 DMA's", source: "Paid social", occurredAt: min(9) }] });
+  try {
+    const { ctx, page } = await phone();
+    await page.goto(`${ORIGIN}/lead-alerts/#hs%3Adana`);
+    await page.waitForSelector("#ev-quiz\\:dana");
+    assert.equal(await page.$$eval(".card .name", (els) => els.filter((e) => e.textContent === "Dana Dacus-Hare").length), 1, "one card for Dana");
+    assert.equal(await page.$("#ev-hs\\:dana"), null);
+    assert.match(await page.textContent("#ev-quiz\\:dana .also"), /Also: New lead · Facebook Lead Ads: Tier 1 DMA's/);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-duplicate.png") });
+    await page.click('.tab[data-tab="all"]');
+    await page.waitForSelector("#ev-hs\\:dana");
+    await ctx.close();
+  } finally {
+    db.events = db.events.filter((e) => !e.id.endsWith(":dana"));
+  }
+});
+
 test("manifest + service worker are valid", async () => {
   const m = JSON.parse(fs.readFileSync(path.join(ROOT, "lead-alerts/manifest.webmanifest"), "utf8"));
   assert.equal(m.display, "standalone");

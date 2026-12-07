@@ -429,6 +429,59 @@ test("HubSpot refusing the task never loses the follow-up", async () => {
   assert.ok(feed.followUps.some((f) => f.eventId === id && f.hubspotError));
 });
 
+test("duplicates: a lead ad then the quiz 4 minutes later is one card; one contact covers both", async () => {
+  // Dana's Facebook lead ad lands first and is alerted…
+  hub.leads.push({ id: "905", email: "dacloo2@comcast.net", first: "Dana", last: "Dacus-Hare", newAt: Date.now() - 6 * 60_000 });
+  hub.contacts["905"] = { email: "dacloo2@comcast.net", phone: "+14155177303" };
+  pushes.length = 0;
+  await LA.runScan({ log: quiet });
+  // …then she does the quiz (typing her email differently).
+  await sql.query(`INSERT INTO quiz_responses (email, first_name, last_name, phone, archetype, created_at)
+                   VALUES ('Dacloo2@Comcast.net', 'Dana', 'Dacus-Hare', '+1 14155177303', 'adventurer', now() - interval '2 minutes')`);
+  await LA.runScan({ log: quiet });
+  const dana = pushes.filter((p) => p.to.endsWith("phone") && /Dana/.test(p.title));
+  assert.equal(dana.length, 2, "both still notify…");
+  assert.equal(dana[0].tag, dana[1].tag, "…but the second replaces the first on the lock screen");
+
+  let feed = await LA.feedFor("advisor@pd.org");
+  const mine = feed.events.filter((e) => e.personKey === "e:dacloo2@comcast.net");
+  assert.equal(mine.length, 2);
+  const card = mine.find((e) => !e.mergedInto);
+  const folded = mine.find((e) => e.mergedInto);
+  assert.equal(card.type, "quiz", "the quiz leads the card");
+  assert.equal(folded.mergedInto, card.id);
+  assert.deepEqual(card.also.map((a) => a.type), ["new_lead"]);
+  assert.equal(card.dueAt, folded.dueAt, "her hour runs from the first alert");
+
+  // One contact closes both, and only one follow-up runs for Dana.
+  const r = await LA.logContact(card.id, { outcome: "Texted", next: { at: inDays(1), action: "Call + text" } }, megan);
+  assert.ok(r.followUp);
+  const rows = await sql.query(`SELECT id, handled_how, merged_into FROM lead_alert_events WHERE lower(email) = 'dacloo2@comcast.net' ORDER BY occurred_at`);
+  assert.deepEqual(rows.map((x) => [x.handled_how, x.merged_into]), [["Texted", card.id], ["Texted", null]]);
+  feed = await LA.feedFor("advisor@pd.org");
+  assert.equal(feed.followUps.filter((f) => /Dana/.test(f.name)).length, 1);
+  assert.equal(feed.events.filter((e) => e.personKey === "e:dacloo2@comcast.net" && e.needsFollowUp).length, 0);
+  await assert.rejects(LA.setFollowUp(folded.id, { next: { at: inDays(2), action: "Text" } }, megan), /already has a follow-up/,
+    "the folded alert can't start a second chain");
+
+  // Undo reopens both.
+  await LA.setHandled(card.id, "Megan", true);
+  const back = await sql.query(`SELECT handled_at, merged_into FROM lead_alert_events WHERE lower(email) = 'dacloo2@comcast.net'`);
+  assert.ok(back.every((x) => x.handled_at === null && x.merged_into === null));
+});
+
+test("duplicates: when HubSpot closes both from one logged call, only one card asks for a follow-up", async () => {
+  hub.activity["905"] = { notes_last_contacted: new Date().toISOString(), hs_lead_status: "NEW" };
+  // The quiz row has no contact id until the scan fills it in; give it the same contact.
+  await sql.query(`UPDATE lead_alert_events SET contact_id = '905' WHERE lower(email) = 'dacloo2@comcast.net'`);
+  const r = await LA.runScan({ log: quiet });
+  assert.ok(r.autoClosed >= 2);
+  const feed = await LA.feedFor("advisor@pd.org");
+  const needing = feed.events.filter((e) => e.personKey === "e:dacloo2@comcast.net" && e.needsFollowUp);
+  assert.equal(needing.length, 1);
+  assert.equal(needing[0].type, "quiz");
+});
+
 let failed = 0;
 try {
   for (const [name, fn] of tests) {

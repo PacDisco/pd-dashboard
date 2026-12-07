@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import {
   appDetail, autoCloseReason, buildDigest, buildPush, buildReminder, newLeadSetAt, stats, suppressDuplicateLeads, hubspotUrl,
-  suggestNext, validateContact, buildFollowUpPush, TRACKS,
+  suggestNext, validateContact, buildFollowUpPush, TRACKS, personKey, collapseByPerson,
 } from "../netlify/functions/_shared/lead-alerts.mjs";
 
 const tests = [];
@@ -157,6 +157,37 @@ test("buildFollowUpPush: one names the person and the action; several summarise"
   assert.equal(many.title, "5 follow-ups due");
   assert.equal(many.body, "A, B, C, D +1 more");
   assert.equal(many.url, "/lead-alerts/#followups");
+});
+
+test("personKey: same email = same person (any case); else the HubSpot contact", () => {
+  assert.equal(personKey({ id: "a", email: "Dacloo2@Comcast.net " }), "e:dacloo2@comcast.net");
+  assert.equal(personKey({ id: "a", email: "", contact_id: "55" }), "c:55");
+  assert.equal(personKey({ id: "a", email: "", contactId: "55" }), "c:55");
+  assert.equal(personKey({ id: "a" }), "id:a");
+});
+
+test("collapseByPerson: a lead ad then a quiz from the same person is one card, led by the quiz", () => {
+  const ad = { id: "hs:1", type: "new_lead", email: "dacloo2@comcast.net", occurred_at: "2026-12-07T15:21:00Z" };
+  const quiz = { id: "quiz:1", type: "quiz", email: "DACLOO2@comcast.net", occurred_at: "2026-12-07T15:25:00Z" };
+  const other = { id: "quiz:2", type: "quiz", email: "sam@x.com", occurred_at: "2026-12-07T15:30:00Z" };
+  const g = collapseByPerson([ad, quiz, other]);
+  assert.equal(g.length, 2);
+  assert.equal(g[0].primary, quiz, "the quiz outranks the lead ad");
+  assert.deepEqual(g[0].others, [ad]);
+  assert.equal(g[1].primary, other);
+  // An application beats everything; on a tie the newest leads.
+  const app = { id: "app2:1", type: "app_submitted", email: "dacloo2@comcast.net", occurred_at: "2026-12-07T09:00:00Z" };
+  assert.equal(collapseByPerson([ad, quiz, app])[0].primary, app);
+  const q2 = { ...quiz, id: "quiz:3", occurred_at: "2026-12-07T16:00:00Z" };
+  assert.equal(collapseByPerson([quiz, q2])[0].primary, q2);
+});
+
+test("buildPush: a second alert for the same person replaces the first on the lock screen", () => {
+  const a = buildPush([{ id: "hs:1", type: "new_lead", email: "Dana@x.com", occurred_at: "2026-12-07T15:21:00Z", name: "Dana" }], 1);
+  const b = buildPush([{ id: "quiz:1", type: "quiz", email: "dana@x.com", occurred_at: "2026-12-07T15:25:00Z", name: "Dana" }], 2);
+  assert.equal(a.tag, "p:dana@x.com");
+  assert.equal(b.tag, a.tag);
+  assert.equal(b.url, "/lead-alerts/#quiz%3A1");
 });
 
 let failed = 0;

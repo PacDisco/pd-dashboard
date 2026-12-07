@@ -213,6 +213,7 @@ export const SCHEMA_SQL = [
    )`,
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_reason TEXT`,
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ`,
+  `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS merged_into TEXT`,
   `CREATE TABLE IF NOT EXISTS lead_alert_followups (
      id               BIGSERIAL PRIMARY KEY,
      event_id         TEXT NOT NULL,
@@ -291,6 +292,41 @@ export function suppressDuplicateLeads(leads, others, hours = SUPPRESS_HOURS) {
 }
 
 /**
+ * One person = one card. Alerts are the same person when they share an email
+ * (else the HubSpot contact). Phones aren't trusted for this: the same lead
+ * types them differently on different forms.
+ */
+export function personKey(e) {
+  const email = clean(e.email).toLowerCase();
+  if (email) return `e:${email}`;
+  const cid = clean(e.contact_id ?? e.contactId);
+  return cid ? `c:${cid}` : `id:${e.id}`;
+}
+
+/**
+ * Group open alerts by person. The most important one leads (application
+ * submitted > started > quiz > new lead; the newest on a tie); the rest are
+ * folded into it. Returns [{ primary, others }], primaries in input order.
+ */
+export function collapseByPerson(events) {
+  const groups = new Map();
+  for (const e of events) {
+    const k = personKey(e);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(e);
+  }
+  const rank = (e) => (TYPES[e.type] || { rank: 9 }).rank;
+  const when = (e) => Date.parse(e.occurred_at || e.occurredAt) || 0;
+  const out = [];
+  for (const list of groups.values()) {
+    const primary = list.slice().sort((a, b) => rank(a) - rank(b) || when(b) - when(a))[0];
+    out.push({ primary, others: list.filter((x) => x !== primary) });
+  }
+  const order = new Map(events.map((e, i) => [e, i]));
+  return out.sort((a, b) => order.get(a.primary) - order.get(b.primary));
+}
+
+/**
  * Should this open alert be closed, given the contact's current HubSpot props?
  * Returns { why, at } (at = when the follow-up happened, ISO) or null.
  */
@@ -323,7 +359,7 @@ export function buildPush(events, badge, { now = Date.now(), tz } = {}) {
     return {
       title: `${t.label}: ${e.name || e.email || "someone"}`,
       body: `${bits ? bits + " — " : ""}follow up by ${fmtTime(due, tz)}`,
-      tag: e.id, url: `${url}#${encodeURIComponent(e.id)}`, badge,
+      tag: e.email ? `p:${clean(e.email).toLowerCase()}` : e.id, url: `${url}#${encodeURIComponent(e.id)}`, badge,
     };
   }
   const names = events.slice(0, 4).map((e) => e.name || e.email).filter(Boolean);
@@ -783,7 +819,7 @@ async function reminderPass(now, report) {
       `INSERT INTO lead_alert_reminders (event_id, email)
        SELECT unnest($1::text[]), $2 ON CONFLICT DO NOTHING RETURNING event_id`, [due.map((e) => e.id), email]);
     const ids = new Set(claimed.map((r) => r.event_id));
-    const list = due.filter((e) => ids.has(e.id)).map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }));
+    const list = collapseByPerson(due.filter((e) => ids.has(e.id)).map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }))).map((g) => g.primary);
     if (!list.length) continue;
     const startMs = p?.online_since ? Date.parse(iso(p.online_since)) : null;
     await pushToAll((em, badge) => buildReminder(list.length === 1 ? list[0] : list, badge, now, startMs), { onlyEmail: email, now });
@@ -837,7 +873,7 @@ async function availabilityFor(row, now) {
     `SELECT * FROM lead_alert_events WHERE handled_at IS NULL AND detected_at >= $1
        AND occurred_at > now() - interval '${FEED_DAYS} days' ORDER BY occurred_at DESC LIMIT 100`, [offSince]);
   if (!waiting.length) return false;
-  const list = waiting.map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }));
+  const list = collapseByPerson(waiting.map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }))).map((g) => g.primary);
   await pushToAll((email, badge) => buildDigest(list, badge, { now }), { onlyEmail: row.email, now });
   return true;
 }
@@ -1017,6 +1053,8 @@ export function toClient(r) {
     handledBy: r.handled_by || "",
     handledHow: r.handled_how || "",
     closedReason: r.closed_reason || "",
+    mergedInto: r.merged_into || null,
+    personKey: personKey(r),
   };
 }
 
@@ -1052,24 +1090,56 @@ export async function feedFor(email, now = Date.now()) {
     e.clockStartAt = new Date(start).toISOString();
     e.dueAt = new Date(start + FOLLOW_UP_MIN * 60_000).toISOString();
     e.offHours = start > occurred + 60_000;
-    // Follow-ups: the next one, how many steps so far, and whether this lead
-    // has been left without one (contacted — e.g. a call HubSpot logged — but
-    // no next follow-up and not closed).
+    // Follow-ups on this alert: the next one and how many steps so far.
     const mine = fus.filter((f) => f.event_id === e.id);
     const open = mine.filter((f) => !f.done_at);
     for (const f of open) followUps.push(followUpToClient(f, rowById.get(e.id)));
     e.nextFollowUp = open[0] ? { id: String(open[0].id), dueAt: iso(open[0].due_at), action: open[0].action } : null;
     e.followUpCount = mine.length;
-    const lastDone = Math.max(Date.parse(e.handledAt || 0) || 0, ...mine.filter((f) => f.done_at).map((f) => Date.parse(iso(f.done_at))));
-    e.needsFollowUp = !!e.handledAt && !e.closedReason && !open.length && lastDone >= since;
+    e._lastDone = Math.max(Date.parse(e.handledAt || 0) || 0, ...mine.filter((f) => f.done_at).map((f) => Date.parse(iso(f.done_at))));
+    e._openFus = open.length;
     e.suggest = suggestNext(e.type, occurred, now);
+    e.also = [];
   }
+
+  // One person = one card. Open alerts for the same person fold into the most
+  // important one; its hour runs from the earliest of them.
+  const openEvents = events.filter((e) => !e.handledAt);
+  for (const { primary, others } of collapseByPerson(openEvents)) {
+    if (!others.length) continue;
+    for (const o of others) o.mergedInto = primary.id;
+    primary.also = others.map((o) => ({ id: o.id, type: o.type, label: o.label, detail: o.detail, source: o.source, occurredAt: o.occurredAt }))
+      .sort((a, b) => Date.parse(a.occurredAt) - Date.parse(b.occurredAt));
+    const earliest = [primary, ...others].reduce((m, x) => (Date.parse(x.clockStartAt) < Date.parse(m.clockStartAt) ? x : m));
+    primary.clockStartAt = earliest.clockStartAt;
+    primary.dueAt = earliest.dueAt;
+    primary.offHours = earliest.offHours;
+  }
+
+  // "No next follow-up set": a person contacted (e.g. a call HubSpot logged)
+  // with no follow-up running and not closed — flagged once per person, on
+  // their most important alert, and only when nothing of theirs is still open.
+  const byPerson = new Map();
+  for (const e of events) {
+    if (!byPerson.has(e.personKey)) byPerson.set(e.personKey, []);
+    byPerson.get(e.personKey).push(e);
+  }
+  for (const list of byPerson.values()) {
+    for (const e of list) e.needsFollowUp = false;
+    if (list.some((e) => !e.handledAt) || list.some((e) => e._openFus)) continue;
+    const cands = list.filter((e) => !e.closedReason && !e.mergedInto && e._lastDone >= since);
+    if (!cands.length) continue;
+    cands.sort((a, b) => (TYPES[a.type]?.rank ?? 9) - (TYPES[b.type]?.rank ?? 9) || Date.parse(b.occurredAt) - Date.parse(a.occurredAt));
+    cands[0].needsFollowUp = true;
+  }
+  for (const e of events) { delete e._lastDone; delete e._openFus; }
   followUps.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
   for (const f of followUps) {
     const ev = events.find((e) => e.id === f.eventId);
     f.suggest = ev?.suggest || null;
   }
-  const recent = events.filter((e) => Date.parse(e.occurredAt) > now - FEED_DAYS * 86_400_000);
+  // Stats count people, not alerts: folded duplicates don't count twice.
+  const recent = events.filter((e) => !e.mergedInto && Date.parse(e.occurredAt) > now - FEED_DAYS * 86_400_000);
   const st = stats(recent, now);
   st.followUpsDue = followUps.filter((f) => Date.parse(f.dueAt) <= now).length;
   st.needsFollowUp = events.filter((e) => e.needsFollowUp).length;
@@ -1157,8 +1227,19 @@ async function addFollowUp(ev, next, { outcome, user, parentId = null, now = Dat
   return row;
 }
 
+// Every alert for the same person (same email; else just this one).
+async function personEventIds(ev) {
+  const email = clean(ev.email).toLowerCase();
+  if (!email) return [ev.id];
+  const rows = await q(`SELECT id FROM lead_alert_events WHERE lower(email) = $1 OR id = $2`, [email, ev.id]);
+  return rows.map((r) => r.id);
+}
+
+// Closing a lead closes it for the person, not just the one alert.
 async function closeEvent(id, reason) {
-  await q(`UPDATE lead_alert_events SET closed_reason = $2, closed_at = now() WHERE id = $1`, [id, reason]);
+  const ev = (await q(`SELECT id, email FROM lead_alert_events WHERE id = $1`, [id]))[0];
+  const ids = ev ? await personEventIds(ev) : [id];
+  await q(`UPDATE lead_alert_events SET closed_reason = $2, closed_at = now() WHERE id = ANY($1::text[]) AND closed_reason IS NULL`, [ids, reason]);
 }
 
 async function finishTask(taskId) {
@@ -1166,15 +1247,17 @@ async function finishTask(taskId) {
   try { await completeHubspotTask(taskId); } catch (e) { console.warn("[lead-alerts] complete task:", e.message); }
 }
 
-/** Mark open follow-ups of this alert done (the contact just logged covers them). */
-async function completeOpenFollowUps(eventId, how, by) {
+/** Mark open follow-ups for this person done (the contact just logged covers them). */
+async function completeOpenFollowUps(eventIds, how, by) {
   const done = await q(`UPDATE lead_alert_followups SET done_at = now(), done_by = $3, done_how = $2
-                         WHERE event_id = $1 AND done_at IS NULL RETURNING hubspot_task_id`, [eventId, how, by]);
+                         WHERE event_id = ANY($1::text[]) AND done_at IS NULL RETURNING hubspot_task_id`, [eventIds, how, by]);
   for (const d of done) await finishTask(d.hubspot_task_id);
 }
 
-/** Undo of "Contacted": drop the follow-up it created (and its HubSpot task). */
+/** Undo of "Contacted": drop the follow-up it created (and its HubSpot task), and unfold the alerts it closed with it. */
 async function cancelFirstFollowUps(eventId) {
+  await q(`UPDATE lead_alert_events SET handled_at = NULL, handled_by = NULL, handled_how = NULL, merged_into = NULL
+            WHERE merged_into = $1`, [eventId]);
   const gone = await q(`UPDATE lead_alert_followups SET done_at = now(), done_how = $2
                          WHERE event_id = $1 AND parent_id IS NULL AND done_at IS NULL RETURNING hubspot_task_id`, [eventId, CANCELLED]);
   for (const g of gone) {
@@ -1194,11 +1277,16 @@ export async function logContact(eventId, input, user, now = Date.now()) {
   const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
   if (!ev) throw notFound();
   const by = user.name || user.email;
+  const ids = await personEventIds(ev);
   await q(`UPDATE lead_alert_events SET handled_at = now(), handled_by = $2, handled_how = $3 WHERE id = $1 AND handled_at IS NULL`,
     [eventId, by, v.outcome]);
-  await completeOpenFollowUps(eventId, v.outcome, by);
+  // The same person's other open alerts (a lead ad, then the quiz 4 minutes
+  // later) are covered by this one contact: close them into this alert.
+  await q(`UPDATE lead_alert_events SET handled_at = now(), handled_by = $2, handled_how = $3, merged_into = $1
+            WHERE id = ANY($4::text[]) AND id <> $1 AND handled_at IS NULL`, [eventId, by, v.outcome, ids]);
+  await completeOpenFollowUps(ids, v.outcome, by);
   if (v.close) await closeEvent(eventId, v.close);
-  else await q(`UPDATE lead_alert_events SET closed_reason = NULL, closed_at = NULL WHERE id = $1`, [eventId]);
+  else await q(`UPDATE lead_alert_events SET closed_reason = NULL, closed_at = NULL WHERE id = ANY($1::text[])`, [ids]);
   const fu = v.next ? await addFollowUp(ev, v.next, { outcome: v.outcome, user, now }) : null;
   return { event: toClient((await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0]), followUp: fu ? followUpToClient(fu, ev) : null };
 }
@@ -1231,7 +1319,8 @@ export async function setFollowUp(eventId, input, user, now = Date.now()) {
   const v = validateContact(input, { now, needOutcome: false });
   const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
   if (!ev) throw notFound();
-  const open = await q(`SELECT 1 FROM lead_alert_followups WHERE event_id = $1 AND done_at IS NULL`, [eventId]);
+  const ids = await personEventIds(ev);
+  const open = await q(`SELECT 1 FROM lead_alert_followups WHERE event_id = ANY($1::text[]) AND done_at IS NULL`, [ids]);
   if (open.length) throw Object.assign(new Error("This lead already has a follow-up set."), { status: 409 });
   if (!ev.handled_at) {
     await q(`UPDATE lead_alert_events SET handled_at = now(), handled_by = $2, handled_how = 'Marked contacted' WHERE id = $1 AND handled_at IS NULL`,

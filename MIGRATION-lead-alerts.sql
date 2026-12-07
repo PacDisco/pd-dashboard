@@ -72,6 +72,9 @@ ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_reason TEXT;
 
 ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ;
 
+-- Alerts closed together with another alert for the same person (see Duplicates).
+ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS merged_into TEXT;
+
 CREATE TABLE IF NOT EXISTS lead_alert_followups (
   id               BIGSERIAL PRIMARY KEY,
   event_id         TEXT NOT NULL,

@@ -36,6 +36,30 @@ shows a red count of what's new since the advisor last opened it.
   (`LEAD_ALERTS_REMIND_MIN`, `0` turns it off).
 - Header stats: open, overdue, median response time and % inside the hour (7 days).
 
+## Duplicates: one person, one card
+
+The same person often triggers several alerts close together (a Facebook lead
+ad, then the quiz 4 minutes later). They're treated as one person when they
+share an **email** (any case). Phone numbers aren't used to match people,
+because leads type them differently on different forms.
+
+- **One card**: a person's open alerts fold into the most important one
+  (application submitted > started > quiz > new lead; newest on a tie), which
+  lists the others under **Also: …**. Its hour runs from the **earliest** alert.
+  The folded alerts only show under **All**.
+- **One notification slot**: each alert still notifies, but they share a
+  per-person tag, so the second replaces the first on the lock screen.
+  Reminders and the "while you were off" digest list each person once.
+- **One contact covers them all**: Contacted on the card closes every open
+  alert for that person, completes any follow-up already running for them, and
+  starts one follow-up chain. Closing a lead closes it for the person. Undo
+  reopens all of them.
+- **One "Set follow-up"**: if HubSpot closes several of a person's alerts from
+  one logged call, only their most important alert asks for the next follow-up.
+- Stats count people, not alerts.
+- The existing rule still applies: a HubSpot "New lead" ping within 3 hours of
+  an application or quiz alert for the same email isn't stored at all.
+
 ## Follow-ups (the admissions playbook)
 
 Every contact ends by setting the next follow-up, or by saying why there isn't
