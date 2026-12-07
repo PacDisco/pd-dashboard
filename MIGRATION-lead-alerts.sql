@@ -96,3 +96,13 @@ CREATE TABLE IF NOT EXISTS lead_alert_followups (
 CREATE INDEX IF NOT EXISTS lead_alert_followups_open_idx ON lead_alert_followups (due_at) WHERE done_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS lead_alert_followups_event_idx ON lead_alert_followups (event_id);
+
+-- AI overview cache, one per person (see LEAD-ALERTS.md → AI overview)
+
+CREATE TABLE IF NOT EXISTS lead_alert_overviews (
+  person_key  TEXT PRIMARY KEY,
+  overview    JSONB,
+  model       TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  error       TEXT
+);

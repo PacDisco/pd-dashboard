@@ -10,6 +10,9 @@
 //   POST /api/lead-alerts/followup      { eventId, next | close }  set the next follow-up for a lead
 //                                       that has none (e.g. HubSpot closed it from a logged call)
 //   POST /api/lead-alerts/followup-done { id, outcome, next | close }  a follow-up is done → set the next
+//   POST /api/lead-alerts/report        { from?, to?, format? }  efficacy report (all time when no from);
+//                                       format "csv" → { csv } one row per person
+//   POST /api/lead-alerts/overview      { id, refresh? }  AI overview of the person behind an alert
 //   POST /api/lead-alerts/subscribe     { subscription } register this phone
 //   POST /api/lead-alerts/unsubscribe   { endpoint }
 //   POST /api/lead-alerts/prefs         { tz, schedule } my available hours (schedule null = 24/7)
@@ -25,6 +28,7 @@ import {
   subscriptionsFor, testPush, savePrefs, runScan, vapidPublicKey, FOLLOW_UP_MIN, REMIND_AFTER_MIN,
   logContact, setFollowUp, completeFollowUp,
 } from "./_shared/lead-alerts.mjs";
+import { buildReport, reportCsv, overviewFor } from "./_shared/lead-alerts-insights.mjs";
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -84,6 +88,19 @@ export default async (req) => {
         const id = String(body.eventId || "");
         if (!id) return json({ error: "eventId required" }, 400);
         return json({ ok: true, ...(await setFollowUp(id, { next: body.next, close: body.close }, who(user))) });
+      }
+
+      case "report": {
+        const r = await buildReport({ from: body.from || null, to: body.to || null, viewerEmail: user.email });
+        if (body.format === "csv") return json({ ok: true, csv: reportCsv(r.rows), count: r.rows.length });
+        const { rows, ...rest } = r;
+        return json({ ok: true, ...rest, recent: rows.slice(0, 25) });
+      }
+
+      case "overview": {
+        const id = String(body.id || "");
+        if (!id) return json({ error: "id required" }, 400);
+        return json({ ok: true, ...(await overviewFor(id, { refresh: !!body.refresh })) });
       }
 
       case "followup-done": {

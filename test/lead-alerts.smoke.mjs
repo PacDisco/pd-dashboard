@@ -97,6 +97,26 @@ const server = http.createServer(async (req, res) => {
       if (json.close) { e.closedReason = json.close; return send(200, { ok: true, followUp: null }); }
       return send(200, { ok: true, followUp: addFu(e.id, json.next) });
     }
+    if (url.pathname === "/api/lead-alerts/overview") {
+      db.overviewCalls = (db.overviewCalls || 0) + 1;
+      if (json.id === "app2:a") return send(502, { error: "Couldn't write the overview: overloaded" });
+      return send(200, { ok: true, cached: !json.refresh, createdAt: new Date().toISOString(), overview: {
+        headline: `Overview for ${json.id}${json.refresh ? " (refreshed)" : ""}`, points: ["Did the quiz 20 minutes ago", "First found us through a Facebook ad"],
+        watch: ["No phone number"], opener: "Hi! Saw you took our gap year quiz — spring or fall?" } });
+    }
+    if (url.pathname === "/api/lead-alerts/report") {
+      if (json.format === "csv") return send(200, { ok: true, csv: "First alert,Name\r\n2026-12-01,Dana\r\n", count: 1 });
+      const row = (label, people, extra = {}) => ({ label, people, contacted: people, contactedPct: 90, medianMinutes: 42, withinHourPct: 61, reachedPct: 40, startedPct: 30, submitted: 2, submittedPct: 18, interviewPct: 12, paid: 1, paidPct: 7, ...extra });
+      db.reportFrom = json.from;
+      return send(200, { ok: true, dataSince: "2026-10-28T00:00:00Z", range: { from: json.from, to: new Date().toISOString(), unit: "week" },
+        totals: row("all", 142),
+        bySpeed: [row("Within 1 hour", 80, { reachedPct: 52, submittedPct: 24 }), row("Over 24 hours", 20, { reachedPct: 15, submittedPct: 5 })],
+        bySource: [row("Quiz completed", 60), row("New lead · Paid social", 50)],
+        byFirstContact: [row("Texted", 70), row("Called, no answer", 30)],
+        closeReasons: [{ label: "Interview booked", people: 9 }, { label: "Out of market", people: 21 }],
+        followUps: { set: 120, done: 95, onTimePct: 81, overdueNow: 3, completedInHubSpot: 12 },
+        trend: [row("2026-11-23", 30), row("2026-11-30", 41)], recent: [] });
+    }
     if (url.pathname === "/api/lead-alerts/followup-done") {
       const f = db.followUps.find((x) => x.id === json.id);
       f.doneAt = new Date().toISOString(); f.doneHow = json.outcome;
@@ -385,6 +405,57 @@ test("duplicates: a lead ad + quiz from one person show as one card; a push for 
   } finally {
     db.events = db.events.filter((e) => !e.id.endsWith(":dana"));
   }
+});
+
+test("AI overview: shows by itself on new leads; a button on done ones; Copy opener; errors say so", async () => {
+  db.overviewCalls = 0;
+  const { ctx, page } = await phone();
+  await ctx.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto(`${ORIGIN}/lead-alerts/`);
+  await page.waitForSelector("#ev-quiz\\:b .ai .h");
+  assert.equal(await page.textContent("#ev-quiz\\:b .ai .h"), "Overview for quiz:b");
+  assert.match(await page.textContent("#ev-quiz\\:b .ai .watch"), /No phone number/);
+  assert.match(await page.textContent("#ev-quiz\\:b .ai .tag"), /AI overview · check before relying on it/);
+  await page.waitForSelector("#ev-app2\\:a .ai");
+  await page.waitForFunction(() => /overloaded/.test(document.querySelector("#ev-app2\\:a .ai").textContent));
+  assert.ok(await page.$("#ev-app2\\:a [data-aiload]"), "Try again");
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-ai-overview.png") });
+  await page.click("#ev-quiz\\:b [data-copytext]");
+  await page.waitForFunction(() => /Opener copied/.test(document.querySelector("#toast").textContent));
+  await page.click("#ev-quiz\\:b [data-airefresh]");
+  await page.waitForFunction(() => /refreshed/.test(document.querySelector("#ev-quiz\\:b .ai .h")?.textContent || ""));
+  // Not loaded for contacted leads until asked.
+  await page.click('.tab[data-tab="done"]');
+  await page.waitForSelector("#ev-app1\\:d [data-aiload]");
+  const before = db.overviewCalls;
+  await page.click("#ev-app1\\:d [data-aiload]");
+  await page.waitForSelector("#ev-app1\\:d .ai .h");
+  assert.equal(db.overviewCalls, before + 1);
+  await ctx.close();
+});
+
+test("Report: all time by default, range chips, tables, CSV download", async () => {
+  const { ctx, page } = await phone();
+  await page.goto(`${ORIGIN}/lead-alerts/`);
+  await page.waitForSelector(".card");
+  await page.click("#reportBtn");
+  await page.waitForSelector("#report .rp-tiles");
+  assert.equal(await page.isVisible("#list"), false);
+  assert.equal(await page.textContent('#report .pick.on'), "All time");
+  assert.equal(db.reportFrom, null, "all time = no start date");
+  const tiles = await page.$eval("#report .rp-tiles", (el) => [...el.querySelectorAll(".stat")].map((e) => e.innerText.trim().replace(/\s+/g, " ")));
+  assert.deepEqual(tiles.slice(0, 4), ["142 PEOPLE", "90% CONTACTED", "42m MEDIAN REPLY", "61% IN 1 HR"]);
+  assert.match(await page.textContent("#report"), /Does speed matter\?/);
+  assert.match(await page.textContent("#report"), /New lead · Paid social/);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-report.png"), fullPage: true });
+  await page.click('#report [data-range="30"]');
+  await page.waitForFunction(() => document.querySelector('#report .pick.on')?.textContent === "30 days");
+  assert.ok(Math.abs(Date.parse(db.reportFrom) - (Date.now() - 30 * 86400000)) < 120000);
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#rpCsv")]);
+  assert.match(dl.suggestedFilename(), /^lead-alerts-30-\d{4}-\d{2}-\d{2}\.csv$/);
+  await page.click("#rpBack");
+  await page.waitForSelector("#list .card");
+  await ctx.close();
 });
 
 test("manifest + service worker are valid", async () => {

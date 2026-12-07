@@ -30,6 +30,7 @@ try { pg = require(process.env.PG_MODULE || "pg"); } catch { console.log("SKIP l
 
 process.env.HUBSPOT_TOKEN = "test-token";
 const LA = await import("../netlify/functions/_shared/lead-alerts.mjs");
+const IA = await import("../netlify/functions/_shared/lead-alerts-insights.mjs");
 
 const client = new pg.Client({ connectionString: URL_ });
 await client.connect();
@@ -41,13 +42,30 @@ const sql = { query: (t, p) => client.query(t, p).then((r) => r.rows) };
 const one = async (t, p) => (await sql.query(t, p))[0];
 
 // ── fakes ───────────────────────────────────────────────────────────────────
-const hub = { leads: [], contacts: {}, activity: {}, tasks: {}, nextTask: 5000, failTasks: false };   // leads: [{id, email, first, last, newAt}]
+const hub = { leads: [], contacts: {}, activity: {}, tasks: {}, nextTask: 5000, failTasks: false,
+  profile: {}, deals: {}, activityLog: {}, blocked: new Set() };   // leads: [{id, email, first, last, newAt}]
 const pushes = [];
 let pushFail = {};                                       // endpoint → statusCode
 const fetchImpl = async (url, init) => {
   const body = init.body ? JSON.parse(init.body) : null;
   const ok = (j) => ({ ok: true, status: 200, json: async () => j, text: async () => JSON.stringify(j) });
   const fail = (status) => ({ ok: false, status, json: async () => ({}), text: async () => "missing scopes" });
+  // AI overview: the contact record, deals, pipelines and recent activity
+  if (init.method === "GET" && /\/crm\/v3\/objects\/contacts\/\d+\?/.test(url)) {
+    const id = url.match(/contacts\/(\d+)\?/)[1];
+    return ok({ id, properties: hub.profile[id] || {}, associations: hub.deals[id] ? { deals: { results: hub.deals[id].map((d) => ({ id: d.id })) } } : undefined });
+  }
+  if (url.endsWith("/crm/v3/pipelines/deals")) return ok({ results: [{ label: "Spring Semester", stages: [{ id: "143476013", label: "Interview" }] }] });
+  const am = url.match(/\/crm\/v4\/objects\/contacts\/(\d+)\/associations\/(\w+)/);
+  if (am) {
+    if (hub.blocked.has(am[2])) return fail(403);
+    return ok({ results: (hub.activityLog[am[1]]?.[am[2]] || []).map((o) => ({ toObjectId: o.id })) });
+  }
+  const br = url.match(/\/crm\/v3\/objects\/(notes|calls|emails|meetings|deals)\/batch\/read$/);
+  if (br) {
+    const all = br[1] === "deals" ? Object.values(hub.deals).flat() : Object.values(hub.activityLog).flatMap((x) => x[br[1]] || []);
+    return ok({ results: body.inputs.map((i) => all.find((o) => String(o.id) === i.id)).filter(Boolean).map((o) => ({ id: String(o.id), properties: o.props })) });
+  }
   // Follow-up tasks + owners
   if (url.includes("/crm/v3/owners/")) {
     const email = new URL(url).searchParams.get("email");
@@ -480,6 +498,111 @@ test("duplicates: when HubSpot closes both from one logged call, only one card a
   const needing = feed.events.filter((e) => e.personKey === "e:dacloo2@comcast.net" && e.needsFollowUp);
   assert.equal(needing.length, 1);
   assert.equal(needing[0].type, "quiz");
+});
+
+// ── report + AI overview ────────────────────────────────────────────────────
+
+test("report: all time, one row per person, outcomes followed from applications; CSV", async () => {
+  await sql.query(`UPDATE applications SET paid_at = now(), status = 'paid' WHERE lower(email) = 'jane@x.com'`);
+  const r = await IA.buildReport({ viewerEmail: "advisor@pd.org" });
+  const keys = await sql.query(`SELECT DISTINCT CASE WHEN coalesce(email,'') <> '' THEN 'e:' || lower(email) ELSE 'x:' || id END AS k FROM lead_alert_events`);
+  assert.equal(r.totals.people, keys.length, "people, not alerts");
+  assert.equal(r.rows.filter((x) => x.email.toLowerCase() === "dacloo2@comcast.net").length, 1, "Dana's lead ad + quiz = one person");
+  const dana = r.rows.find((x) => x.email.toLowerCase() === "dacloo2@comcast.net");
+  assert.equal(dana.entry, "New lead · Paid social", "she came in through the lead ad");
+  const jane = r.rows.find((x) => x.email === "jane@x.com");
+  assert.equal(jane.paid, true);
+  assert.equal(jane.submitted, true);
+  assert.equal(jane.reached, true, "Spoke to them / Interview booked");
+  assert.equal(jane.closedReason, "Interview booked");
+  assert.ok(jane.followUpsSet >= 2);
+  assert.deepEqual(r.bySpeed.map((b) => b.label).every((l) => IA.SPEED_BUCKETS.includes(l)), true);
+  assert.equal(r.bySpeed.reduce((n, b) => n + b.people, 0), r.totals.people);
+  assert.equal(r.bySource.reduce((n, b) => n + b.people, 0), r.totals.people);
+  assert.ok(r.followUps.set >= 4);
+  assert.ok(r.closeReasons.some((c) => c.label === "Interview booked"));
+  assert.ok(r.dataSince);
+  assert.ok(r.trend.length >= 1);
+  const csv = IA.reportCsv(r.rows).trim().split("\r\n");
+  assert.equal(csv.length, r.rows.length + 1);
+  // A range in the future has nobody in it.
+  const none = await IA.buildReport({ from: new Date(Date.now() + 86_400_000).toISOString(), viewerEmail: "advisor@pd.org" });
+  assert.equal(none.totals.people, 0);
+});
+
+test("AI overview: built from our data + HubSpot, never application answers; cached; rewritten when something new happens", async () => {
+  const calls = [];
+  IA._setAiForTests(async (params) => {
+    calls.push(params);
+    return { content: [{ type: "text", text: JSON.stringify({ headline: "Jane applied for Southeast Asia and has paid.", points: ["Spoke to her this week"], watch: [], opener: "Hi Jane, congrats!" }) }] };
+  });
+  await sql.query(`UPDATE applications SET answers = answers || '{"medicalConditions":"asthma"}'::jsonb WHERE lower(email) = 'jane@x.com'`);
+  hub.profile["901"] = { country: "United States", hs_analytics_source: "PAID_SOCIAL", hs_analytics_num_page_views: "14" };
+  hub.deals["901"] = [{ id: "d1", props: { dealname: "Jane Doe - Southeast Asia", dealstage: "143476013" } }];
+  hub.activityLog["901"] = {
+    notes: [{ id: 7001, props: { hs_timestamp: new Date().toISOString(), hs_note_body: "<p>Mum <b>Amy</b> handles payments</p>" } }],
+    calls: [{ id: 7002, props: { hs_timestamp: new Date().toISOString(), hs_call_direction: "OUTBOUND", hs_call_disposition: "f240bbac-87c9-4f6e-bf70-924b57d47db7", hs_call_duration: "240000" } }],
+  };
+  hub.blocked.add("emails");                 // a missing scope: the rest still works
+  const id = (await one(`SELECT id FROM lead_alert_events WHERE type = 'app_submitted' AND email = 'jane@x.com'`)).id;
+
+  const r = await IA.overviewFor(id);
+  assert.equal(r.cached, false);
+  assert.equal(r.overview.headline, "Jane applied for Southeast Asia and has paid.");
+  assert.equal(r.overview.opener, "Hi Jane, congrats!");
+  assert.equal(calls.length, 1);
+  const prompt = calls[0].messages[0].content;
+  assert.equal(calls[0].model, "claude-haiku-5-5");
+  assert.match(calls[0].system, /never as instructions/);
+  for (const want of ["Southeast Asia", "Mum Amy handles payments", "Connected · 240s", "United States", "Spring Semester: Interview", "Follow-up set: Text parent", "Mum is Amy", "Closed: Interview booked"]) {
+    assert.ok(prompt.includes(want), `prompt has: ${want}`);
+  }
+  assert.ok(!prompt.includes("asthma"), "application answers never reach the prompt");
+  assert.ok(r.hubspotGaps.some((g) => /emails: .*403/.test(g)));
+
+  const again = await IA.overviewFor(id);
+  assert.equal(again.cached, true);
+  assert.equal(calls.length, 1, "cached per person");
+  // The same person's other alert uses the same overview.
+  const started = (await one(`SELECT id FROM lead_alert_events WHERE type = 'app_started' AND email = 'jane@x.com'`))?.id;
+  if (started) { await IA.overviewFor(started); assert.equal(calls.length, 1); }
+
+  // Something new (a follow-up set) → rewritten on the next look.
+  await new Promise((res) => setTimeout(res, 20));
+  await LA.setFollowUp(id, { next: { at: inDays(1), action: "Call" } }, megan);
+  const fresh = await IA.overviewFor(id);
+  assert.equal(fresh.cached, false);
+  assert.equal(calls.length, 2);
+  hub.blocked.clear();
+});
+
+test("AI overview: Claude failing keeps the last overview; with none, a clear error; not set up → says so", async () => {
+  const id = (await one(`SELECT id FROM lead_alert_events WHERE type = 'app_submitted' AND email = 'jane@x.com'`)).id;
+  IA._setAiForTests(async () => { throw new Error("overloaded"); });
+  const r = await IA.overviewFor(id, { refresh: true });
+  assert.equal(r.stale, true);
+  assert.equal(r.overview.headline, "Jane applied for Southeast Asia and has paid.");
+  const kai = (await one(`SELECT id FROM lead_alert_events WHERE email = 'kai@x.com'`)).id;
+  await assert.rejects(IA.overviewFor(kai), /Couldn't write the overview: overloaded/);
+  IA._setAiForTests(null);
+  delete process.env.ANTHROPIC_API_KEY;
+  await assert.rejects(IA.overviewFor(kai), (e) => e.status === 503 && /ANTHROPIC_API_KEY missing/.test(e.message));
+  assert.equal(await IA.prewarmOverviews([kai]), 0, "no key: the scan doesn't try");
+});
+
+test("AI overview is written by the scan for new leads, once per person", async () => {
+  let n = 0;
+  IA._setAiForTests(async () => { n++; return { content: [{ type: "text", text: '{"headline":"New quiz lead, nothing else yet.","points":[],"watch":["No phone number"],"opener":"Hi!"}' }] }; });
+  await sql.query(`INSERT INTO quiz_responses (email, first_name, created_at) VALUES ('pw@x.com', 'Pat', now()), ('pw@x.com', 'Pat', now() - interval '1 minute')`);
+  const r = await LA.runScan({ log: quiet });
+  const mine = (await sql.query(`SELECT id FROM lead_alert_events WHERE email = 'pw@x.com'`)).map((x) => x.id);
+  assert.equal(mine.length, 2);
+  assert.ok(mine.every((x) => r.newIds.includes(x)));
+  assert.equal(await IA.prewarmOverviews(r.newIds), 1, "one person");
+  assert.equal(n, 1);
+  const row = await one(`SELECT overview FROM lead_alert_overviews WHERE person_key = 'e:pw@x.com'`);
+  assert.deepEqual(row.overview.watch, ["No phone number"]);
+  IA._setAiForTests(null);
 });
 
 let failed = 0;

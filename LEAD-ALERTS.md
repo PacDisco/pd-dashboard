@@ -36,6 +36,62 @@ shows a red count of what's new since the advisor last opened it.
   (`LEAD_ALERTS_REMIND_MIN`, `0` turns it off).
 - Header stats: open, overdue, median response time and % inside the hour (7 days).
 
+## Report (all time)
+
+The chart button in the header opens the report. It counts **people**, not
+alerts, over **All time** (since Lead Alerts started), the last 30 or 90
+days, or this year. A person belongs to the period of their **first** alert.
+
+- **Headline**: people, % contacted, median time to first contact, % within 1
+  hour (timed from the start of the viewer's hours), % reached (spoke to them
+  or they replied), % who applied, % who paid.
+- **Does speed matter?**: the same outcomes split by how fast the first
+  contact came (within 1 hour, 1–4 hours, 4–24 hours, over 24 hours, never).
+- **By source**: where people came in (quiz, application, or HubSpot new lead
+  plus its source, e.g. Paid social).
+- **What the first contact was**: texted, called with no answer, logged in
+  HubSpot, and so on.
+- **How leads were closed** and **Follow-up discipline**: follow-ups set, done,
+  done on time (within a day of due), overdue now, ticked off in HubSpot.
+- **By week** (or by month for ranges over 6 months).
+- **Download CSV**: one row per person with every field above, for Sheets.
+  Cells starting with `=`, `+`, `-` or `@` get a leading `'` so a spreadsheet
+  can't run them as formulas.
+
+Applied, interviewed and paid come from `applications` (step2_at,
+interview_at, paid_at), matched by email, counting applications started from
+2 hours before the person's first alert. They're followed to today, so recent
+weeks look lower until people have had time to decide. Outcomes and close
+reasons only exist from when follow-ups went live. Earlier alerts have
+response times only.
+
+## AI overview
+
+Every new lead's card shows a short **AI overview**: a headline, what they've
+done and when, what they're interested in, past contact with us, things to
+watch (already applied, no reply after several tries, out of market, no
+phone), and a suggested first text with a **Copy** button. Other cards have an
+**AI overview** button.
+
+- **Built from**: their alerts, what admissions logged (outcomes, follow-ups,
+  notes, close reasons), quiz answers, applications (program, term and
+  progress only; **never the application answers**, which can hold medical
+  details), and HubSpot: the contact record (source, visits, conversions,
+  last contacted, sequences, country), deals with stage names, and the 15
+  most recent notes, calls, emails (subject only) and meetings.
+- **Cached per person** in `lead_alert_overviews`, and rewritten the next time
+  it's looked at after something new happens (a new alert, a contact or
+  follow-up logged). **Refresh** forces it. The scan writes overviews for new
+  leads straight away, so they're ready when the advisor opens the app.
+- If Claude fails, the last overview stays. A HubSpot part that's refused
+  (e.g. a missing scope) is skipped and the rest still works.
+- **Setup**: `ANTHROPIC_API_KEY` (already used by invoices). Model:
+  `LEAD_ALERTS_AI_MODEL`, default `claude-haiku-5-5`. HubSpot scopes for the
+  activity part: `crm.objects.contacts.read`, `crm.objects.deals.read`, plus
+  read access to notes, calls, emails and meetings.
+- The prompt tells Claude to use only the data, never guess, and treat
+  everything people typed as information, not instructions.
+
 ## Duplicates: one person, one card
 
 The same person often triggers several alerts close together (a Facebook lead
@@ -164,11 +220,12 @@ Use **Send a test notification** at the bottom of the app to confirm.
   (netlify.toml) and from `_redirects` Role= rules (build-manifest
   `PUBLIC_SHELL_SLUGS`) so the installed app always loads; it signs in with
   Netlify Identity and sends a Bearer token.
-- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|followup|followup-done|subscribe|unsubscribe|prefs|test|scan]`;
+- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|followup|followup-done|report|overview|subscribe|unsubscribe|prefs|test|scan]`;
   every call verifies the Identity token and Lead Alerts access.
 - `netlify/functions/lead-alerts-scan.mjs` — scheduled `*/2 * * * *`.
 - `netlify/functions/_shared/lead-alerts.mjs` — sources, de-dupe, push, hours/digest, follow-ups (playbook
   tracks, HubSpot tasks, due pushes, task sync), storage.
+- `netlify/functions/_shared/lead-alerts-insights.mjs` — the all-time report + CSV, and the AI overview.
 - `netlify/functions/_shared/lead-alerts-hours.mjs` — the available-hours rules (pure).
 - Pushes are re-checked against dashboard access at send time; a person who
   loses access has their phones removed. Dead subscriptions (404/410) are removed.

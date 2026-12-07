@@ -143,6 +143,38 @@
   .next.closed { color: var(--muted); }
   .also { font-size: 12.5px; color: #c9d0d6; margin: 6px 0 0; padding: 6px 10px; background: var(--panel-2); border-radius: 8px; }
   .also b { color: var(--text); font-weight: 600; }
+
+  /* AI overview */
+  .ai { margin: 8px 0 2px; padding: 10px 12px; border-radius: 10px; background: rgba(85,187,210,.08); border: 1px solid rgba(85,187,210,.25); font-size: 13px; line-height: 1.45; }
+  .ai .h { font-weight: 600; color: var(--text); margin: 0 0 4px; }
+  .ai ul { margin: 4px 0 0; padding-left: 18px; color: #c9d0d6; }
+  .ai li { margin: 2px 0; }
+  .ai .watch { color: #ffd25e; }
+  .ai .opener { margin-top: 8px; display: flex; gap: 8px; align-items: flex-start; }
+  .ai .opener q { flex: 1; color: var(--text); font-style: italic; quotes: "\201C" "\201D"; }
+  .ai .meta { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; font-size: 11px; color: var(--muted); }
+  .ai .tag { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--pd-teal); }
+  .ai .loading { color: var(--muted); }
+  .ai-btn { background: none; border: 1px dashed rgba(85,187,210,.45); color: var(--pd-teal); border-radius: 8px; padding: 6px 10px; font-size: 12.5px; margin: 8px 0 2px; cursor: pointer; }
+  .mini { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 4px 8px; font-size: 11.5px; cursor: pointer; flex: none; }
+  .linky { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: 11px; padding: 0; }
+
+  /* Report */
+  #report { display: none; }
+  main.reporting #report { display: block; }
+  main.reporting #stats, main.reporting .tabs, main.reporting #list, main.reporting #duty, main.reporting #setup { display: none !important; }
+  .rp-range { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .rp-h { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 18px 2px 8px; }
+  .rp-note { font-size: 12.5px; color: var(--muted); margin: 0 2px 10px; line-height: 1.45; }
+  .rp-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: 8px; }
+  .rp-tbl { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .rp-wrap { overflow-x: auto; border-radius: 12px; }
+  .rp-tbl th, .rp-tbl td { padding: 8px 7px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .rp-tbl th:first-child, .rp-tbl td:first-child { text-align: left; white-space: normal; min-width: 110px; padding-left: 10px; }
+  .rp-tbl th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); background: var(--panel-2); }
+  .rp-tbl tr:last-child td { border-bottom: 0; }
+  .rp-bar { display: inline-block; height: 8px; border-radius: 4px; background: var(--pd-teal); vertical-align: middle; margin-left: 6px; opacity: .8; }
+  .rp-actions { display: flex; gap: 8px; margin: 16px 0 4px; }
   .note { font-size: 13px; color: #c9d0d6; margin: 4px 0 0; white-space: pre-wrap; }
   .group-h { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; color: var(--muted); margin: 8px 2px 0; }
   .group-h.late { color: var(--red); }
@@ -186,6 +218,9 @@
       <button class="icon-btn" id="openAcBtn" aria-label="Open Aircall" title="Open Aircall" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/><path d="M15 3h6v6"/><path d="M21 3l-7 7"/></svg>
       </button>
+      <button class="icon-btn" id="reportBtn" aria-label="Report" title="Report">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15v3"/><path d="M12 10v8"/><path d="M17 6v12"/></svg>
+      </button>
       <button class="icon-btn" id="refreshBtn" aria-label="Refresh">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
       </button>
@@ -210,6 +245,8 @@
     </div>
 
     <div class="list" id="list"></div>
+
+    <section id="report" aria-label="Report"></section>
 
     <footer class="foot">
       <div id="footInfo"></div>
@@ -539,6 +576,7 @@
     }
     renderSetup();
     renderDuty();
+    autoLoadOverviews();
 
     const devices = d.devices || 0;
     $("footInfo").innerHTML = `Signed in as ${esc(d.me?.email || "")}. Notifications go to ${devices} device${devices === 1 ? "" : "s"} on your account. Updated ${clockTime(d.generatedAt)}.`;
@@ -593,6 +631,7 @@
       ${e.detail || e.source ? `<p class="detail">${esc([e.detail, e.source].filter(Boolean).join(" · "))}</p>` : ""}
       <p class="sub">${esc([e.email, e.phone].filter(Boolean).join(" · "))}</p>
       ${(e.also || []).length ? `<p class="also">Also: ${e.also.map((a) => `<b>${esc(a.label)}</b>${a.detail ? " · " + esc(a.detail) : ""} · ${esc(clockTime(a.occurredAt))}`).join("<br>")}</p>` : ""}
+      ${aiSlot(e.id, !e.handledAt || e.needsFollowUp)}
       ${clock}
       <div class="actions">
         <button class="act" data-copy="${esc(e.id)}" ${tel ? "" : 'aria-disabled="true"'}>${ICON.copy}<span>Copy number</span></button>
@@ -602,6 +641,134 @@
       </div>
     </article>`;
   }
+
+  // ── AI overview ──────────────────────────────────────────────────────────
+  // A Claude-written brief on the person behind an alert. New leads load it
+  // by themselves; anything else has a button. Cached server-side per person.
+  const AI = new Map();             // eventId → { st: "loading" | "ok" | "err", d, err }
+  const aiQueue = [];
+  let aiRunning = 0;
+  function aiSlot(id, auto) {
+    return `<div data-aiwrap="${esc(id)}">${aiInner(id, auto)}</div>`;
+  }
+  function aiInner(id, auto) {
+    const a = AI.get(id);
+    if (!a) return auto ? `<div class="ai" data-ai="${esc(id)}" data-auto="1"><span class="loading">✨ Reading their history…</span></div>`
+                        : `<button class="ai-btn" data-aiload="${esc(id)}">✨ AI overview</button>`;
+    if (a.st === "loading") return `<div class="ai"><span class="loading">✨ Reading their history…</span></div>`;
+    if (a.st === "err") return `<div class="ai"><span class="loading">${esc(a.err)}</span> <button class="linky" data-aiload="${esc(id)}">Try again</button></div>`;
+    const o = a.d.overview || {};
+    return `<div class="ai">
+      <p class="h">${esc(o.headline || "")}</p>
+      ${(o.points || []).length ? `<ul>${o.points.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${(o.watch || []).length ? `<ul class="watch">${o.watch.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+      ${o.opener ? `<div class="opener"><q>${esc(o.opener)}</q><button class="mini" data-copytext="${esc(o.opener)}">Copy</button></div>` : ""}
+      <div class="meta"><span class="tag">AI overview · check before relying on it</span><button class="linky" data-airefresh="${esc(id)}">Refresh</button></div>
+    </div>`;
+  }
+  function paintAi(id) {
+    document.querySelectorAll(`[data-aiwrap="${CSS.escape(id)}"]`).forEach((w) => (w.innerHTML = aiInner(id, true)));
+  }
+  function loadOverview(id, refresh = false) {
+    AI.set(id, { st: "loading" }); paintAi(id);
+    aiQueue.push({ id, refresh }); pumpAi();
+  }
+  async function pumpAi() {
+    while (aiRunning < 2 && aiQueue.length) {
+      const { id, refresh } = aiQueue.shift();
+      aiRunning++;
+      api("/api/lead-alerts/overview", { id, refresh })
+        .then((d) => AI.set(id, { st: "ok", d }))
+        .catch((e) => AI.set(id, { st: "err", err: e.message }))
+        .finally(() => { aiRunning--; paintAi(id); pumpAi(); });
+    }
+  }
+  function autoLoadOverviews() {
+    document.querySelectorAll("[data-ai][data-auto]").forEach((el) => { if (!AI.has(el.dataset.ai)) loadOverview(el.dataset.ai); });
+  }
+
+  // ── report ───────────────────────────────────────────────────────────────
+  const R = { range: "all", data: null, busy: false };
+  const RANGES = [["30", "30 days"], ["90", "90 days"], ["year", "This year"], ["all", "All time"]];
+  function rangeFrom(r) {
+    if (r === "all") return null;
+    if (r === "year") { const d = new Date(); return new Date(d.getFullYear(), 0, 1).toISOString(); }
+    return new Date(Date.now() - Number(r) * 86400000).toISOString();
+  }
+  const dur = (m) => (m == null ? "–" : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 6) / 10}h` : `${Math.round(m / 144) / 10}d`);
+  const pc = (v) => (v == null ? "–" : `${v}%`);
+  function openReport(on) {
+    S.view = on ? "report" : "list";
+    $("app").classList.toggle("reporting", on);
+    if (on) loadReport(); else render();
+    window.scrollTo(0, 0);
+  }
+  async function loadReport() {
+    R.busy = true; paintReport();
+    try { R.data = await api("/api/lead-alerts/report", { from: rangeFrom(R.range) }); R.err = null; }
+    catch (e) { R.err = e.message; }
+    R.busy = false; paintReport();
+  }
+  function tbl(head, rows) {
+    return `<div class="rp-wrap"><table class="rp-tbl"><thead><tr>${head.map((h) => `<th>${esc(h)}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map((r) => `<tr>${r.map((c, i) => `<td>${i ? c : esc(c)}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${head.length}">Nothing yet</td></tr>`}</tbody></table></div>`;
+  }
+  function paintReport() {
+    const el = $("report");
+    const chips = `<div class="rp-range">${RANGES.map(([v, l]) => `<button class="pick ${R.range === v ? "on" : ""}" data-range="${v}">${l}</button>`).join("")}</div>`;
+    const head = `<div class="rp-actions" style="margin-top:0"><button class="btn ghost" id="rpBack">← Alerts</button></div>${chips}`;
+    if (R.busy && !R.data) { el.innerHTML = head + `<div class="empty"><b>Working it out…</b></div>`; return; }
+    if (R.err) { el.innerHTML = head + `<div class="empty"><b>Couldn't load the report</b>${esc(R.err)}</div>`; return; }
+    const d = R.data; if (!d) { el.innerHTML = head; return; }
+    const t = d.totals;
+    const tile = (v, l, cls = "") => `<div class="stat"><div class="v ${cls}">${v}</div><div class="l">${l}</div></div>`;
+    const maxP = Math.max(1, ...d.trend.map((x) => x.people));
+    const since = d.dataSince ? new Date(d.dataSince).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : "";
+    el.innerHTML = head + `
+      <p class="rp-note">${R.range === "all" ? `All time, since Lead Alerts started (${esc(since)}).` : "People whose first alert was in this period."} One row per person: a lead ad then a quiz from the same person counts once. Applied and paid are followed to today, so recent weeks look lower until people have had time to decide.</p>
+      <div class="rp-tiles">
+        ${tile(t.people, "People")}${tile(pc(t.contactedPct), "Contacted")}${tile(dur(t.medianMinutes), "Median reply")}
+        ${tile(pc(t.withinHourPct), "In 1 hr")}${tile(pc(t.reachedPct), "Reached")}${tile(pc(t.submittedPct), "Applied")}${tile(pc(t.paidPct), "Paid")}
+      </div>
+      <h3 class="rp-h">Does speed matter?</h3>
+      ${tbl(["First contact", "People", "Reached", "Applied", "Paid"], d.bySpeed.map((r) => [r.label, r.people, pc(r.reachedPct), pc(r.submittedPct), pc(r.paidPct)]))}
+      <h3 class="rp-h">By source</h3>
+      ${tbl(["Came in as", "People", "In 1 hr", "Reached", "Applied", "Paid"], d.bySource.map((r) => [r.label, r.people, pc(r.withinHourPct), pc(r.reachedPct), pc(r.submittedPct), pc(r.paidPct)]))}
+      <h3 class="rp-h">What the first contact was</h3>
+      ${tbl(["First contact", "People", "Reached", "Applied"], d.byFirstContact.map((r) => [r.label, r.people, pc(r.reachedPct), pc(r.submittedPct)]))}
+      <h3 class="rp-h">How leads were closed</h3>
+      ${tbl(["Reason", "People"], d.closeReasons.map((r) => [r.label, r.people]))}
+      <h3 class="rp-h">Follow-up discipline</h3>
+      <div class="rp-tiles">
+        ${tile(d.followUps.set, "Set")}${tile(d.followUps.done, "Done")}${tile(pc(d.followUps.onTimePct), "On time")}
+        ${tile(d.followUps.overdueNow, "Overdue now", d.followUps.overdueNow ? "late" : "")}${tile(d.followUps.completedInHubSpot, "Done in HubSpot")}
+      </div>
+      <p class="rp-note" style="margin-top:8px">On time = done within a day of when it was due. Outcomes (reached, closed) are only recorded from when follow-ups went live.</p>
+      <h3 class="rp-h">By ${d.range.unit}</h3>
+      ${tbl([d.range.unit === "month" ? "Month" : "Week of", "People", "In 1 hr", "Applied"], d.trend.slice().reverse().map((r) => [
+        new Date(r.label + "T12:00:00Z").toLocaleDateString([], d.range.unit === "month" ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" }),
+        `${r.people}<span class="rp-bar" style="width:${Math.round((r.people / maxP) * 60)}px"></span>`, pc(r.withinHourPct), pc(r.submittedPct)]))}
+      <div class="rp-actions"><button class="btn" id="rpCsv">Download CSV (one row per person)</button></div>`;
+  }
+  async function downloadCsv() {
+    try {
+      const r = await api("/api/lead-alerts/report", { from: rangeFrom(R.range), format: "csv" });
+      const blob = new Blob([r.csv], { type: "text/csv" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `lead-alerts-${R.range === "all" ? "all-time" : R.range}-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast(`Downloaded ${r.count} people`);
+    } catch (e) { toast(e.message); }
+  }
+  $("reportBtn").onclick = () => openReport(S.view !== "report");
+  $("report").addEventListener("click", (ev) => {
+    const r = ev.target.closest("[data-range]");
+    if (r) { R.range = r.dataset.range; R.data = null; loadReport(); }
+    if (ev.target.closest("#rpBack")) openReport(false);
+    if (ev.target.closest("#rpCsv")) downloadCsv();
+  });
 
   // ── follow-ups ───────────────────────────────────────────────────────────
   function followUpList(fus, now) {
@@ -633,6 +800,7 @@
       <p class="name">${esc(f.name || f.email || "Unknown")}</p>
       <p class="detail"><b>${esc(f.action)}</b>${f.detail ? " · " + esc(f.detail) : ""}</p>
       ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
+      ${aiSlot(f.eventId, false)}
       <p class="sub">${esc([f.email, f.phone].filter(Boolean).join(" · "))}</p>
       ${clock}
       ${f.hubspotError ? `<div class="next closed">Not in HubSpot tasks: ${esc(f.hubspotError)}</div>` : ""}
@@ -868,6 +1036,12 @@
 
   // ── events ───────────────────────────────────────────────────────────────
   $("list").addEventListener("click", (ev) => {
+    const aiL = ev.target.closest("[data-aiload]");
+    const aiR = ev.target.closest("[data-airefresh]");
+    const ct = ev.target.closest("[data-copytext]");
+    if (aiL) return loadOverview(aiL.dataset.aiload);
+    if (aiR) return loadOverview(aiR.dataset.airefresh, true);
+    if (ct) return copy(ct.dataset.copytext, "Opener");
     const cp = ev.target.closest("[data-copy]");
     const ac = ev.target.closest("[data-aircall]");
     const phoneOf = (el) => {

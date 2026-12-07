@@ -153,6 +153,7 @@ export function db() {
 }
 
 const q = (text, params = []) => db().query(text, params).then((r) => (Array.isArray(r) ? r : r?.rows || []));
+export { q as query };
 
 // ── schema ──────────────────────────────────────────────────────────────────
 
@@ -248,7 +249,7 @@ export function ensureSchema() {
 
 export const clean = (s) => (s == null ? "" : String(s).trim());
 export const fullName = (f, l) => [clean(f), clean(l)].filter(Boolean).join(" ");
-const iso = (t) => (t instanceof Date ? t.toISOString() : t ? new Date(t).toISOString() : null);
+export const iso = (t) => (t instanceof Date ? t.toISOString() : t ? new Date(t).toISOString() : null);
 
 export function hubspotUrl(contactId) {
   return contactId ? `https://app.hubspot.com/contacts/${PORTAL_ID}/record/0-1/${contactId}` : null;
@@ -427,7 +428,7 @@ export function fmtTime(d, tz = process.env.LEAD_ALERTS_TZ || "America/Los_Angel
 
 // ── HubSpot ─────────────────────────────────────────────────────────────────
 
-function hsToken() {
+export function hsToken() {
   return process.env.HUBSPOT_TOKEN || process.env.HUBSPOT_PRIVATE_APP_TOKEN || "";
 }
 
@@ -444,7 +445,7 @@ async function hs(pathname, body) {
   return res.json();
 }
 
-async function hsReq(method, pathname, body) {
+export async function hsReq(method, pathname, body) {
   const token = hsToken();
   if (!token) throw new Error("HUBSPOT_TOKEN not set");
   const res = await _fetch(`https://api.hubapi.com${pathname}`, {
@@ -984,6 +985,7 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
   // 5. Store. Only rows inserted by THIS pass get pushed.
   const fresh = await insertEvents([...neonC, ...leads]);
   report.inserted = fresh.length;
+  report.newIds = fresh.map((e) => e.id);
 
   // 6. Push the new ones: one notification each for up to 3, else a summary.
   if (fresh.length) {
