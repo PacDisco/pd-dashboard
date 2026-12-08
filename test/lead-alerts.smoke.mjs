@@ -93,6 +93,13 @@ const server = http.createServer(async (req, res) => {
       const f = json.next ? addFu(e.id, json.next) : null;
       return send(200, { ok: true, event: e, followUp: f });
     }
+    if (url.pathname === "/api/lead-alerts/not-lead") {
+      const e = db.events.find((x) => x.id === json.id);
+      if (json.undo) { Object.assign(e, { handledAt: null, handledBy: "", handledHow: "", closedReason: "", notLead: false }); return send(200, { ok: true, ids: [e.id] }); }
+      if (!json.reason) return send(400, { error: "Choose why they're not a lead." });
+      Object.assign(e, { handledAt: new Date().toISOString(), handledBy: "Advisor", handledHow: "Not a lead", closedReason: `Not a lead: ${json.reason}`, notLead: true });
+      return send(200, { ok: true, ids: [e.id] });
+    }
     if (url.pathname === "/api/lead-alerts/followup") {
       const e = db.events.find((x) => x.id === json.eventId);
       e.needs = false;
@@ -188,6 +195,7 @@ async function phone({ ios = false, signedOut = false } = {}) {
 }
 
 const tests = [];
+const CSS_ESC = (s) => s.replace(/[^a-zA-Z0-9_-]/g, (c) => "\\" + c);
 const test = (name, fn) => tests.push([name, fn]);
 
 test("signed out → sign-in screen", async () => {
@@ -540,6 +548,32 @@ test("Report: coverage of the last 7 days lists what got no alert, and why", asy
   assert.match(txt, /Don Long · Form: Contact form: PD \| Contact Us Form/);
   assert.match(txt, /Sender has no Company Tag/);
   if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-coverage.png"), fullPage: true });
+  await ctx.close();
+});
+
+test("Not a lead: pick who they are, the card leaves To do, and Restore brings it back", async () => {
+  const { ctx, page } = await phone();
+  await page.goto(`${ORIGIN}/lead-alerts/`);
+  await page.waitForSelector(".card");
+  const id = await page.$eval("[data-notlead]", (b) => b.dataset.notlead);
+  await page.click(`[data-notlead="${id}"]`);
+  await page.waitForSelector("#nlBg:not([hidden])");
+  assert.match(await page.textContent("#nlLead"), /no more alerts come in for them/);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-notlead.png") });
+  await page.click('[data-nlreason="Instructor"]');
+  await page.waitForSelector("#nlBg[hidden]", { state: "attached" });
+  await page.waitForFunction((i) => !document.getElementById("ev-" + i), id);
+  const call = db.calls.filter((c) => c.path === "/api/lead-alerts/not-lead").pop();
+  assert.deepEqual(call.body, { id, reason: "Instructor" });
+  await page.click('.tab[data-tab="done"]');
+  await page.waitForSelector(`#ev-${CSS_ESC(id)} .chip.notlead`);
+  const txt = await page.textContent(`#ev-${CSS_ESC(id)}`);
+  assert.match(txt, /Not a lead: Instructor/);
+  assert.ok(!(await page.$(`#ev-${CSS_ESC(id)} [data-ai]`)), "no AI overview for a not-lead");
+  await page.click(`#ev-${CSS_ESC(id)} .act[data-restore]`);
+  await page.click('.tab[data-tab="open"]');
+  await page.waitForSelector(`#ev-${CSS_ESC(id)} [data-done]`);
+  assert.equal(db.calls.filter((c) => c.path === "/api/lead-alerts/not-lead").pop().body.undo, true);
   await ctx.close();
 });
 

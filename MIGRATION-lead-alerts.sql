@@ -127,3 +127,16 @@ CREATE TABLE IF NOT EXISTS lead_alert_notes (
 );
 
 CREATE INDEX IF NOT EXISTS lead_alert_notes_person_idx ON lead_alert_notes (person_key, created_at DESC);
+
+-- "Not a lead" (instructors, staff, suppliers…). allowed = restored as a lead,
+-- which beats HubSpot's Instructor Type flag. The app creates this itself too.
+CREATE TABLE IF NOT EXISTS lead_alert_not_leads (
+  person_key     TEXT PRIMARY KEY,
+  email          TEXT,
+  contact_id     TEXT,
+  reason         TEXT,
+  allowed        BOOLEAN NOT NULL DEFAULT false,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by     TEXT,
+  created_email  TEXT
+);

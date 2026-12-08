@@ -86,6 +86,24 @@ export function formTier(eventName) {
 
 export const OUTCOMES = ["Texted", "Called, no answer", "Left voicemail", "Spoke to them", "They replied", "Emailed"];
 export const NEXT_ACTIONS = ["Call", "Text", "Call + text", "Call parent", "Text parent", "Email"];
+// "Not a lead": instructors, staff, suppliers… Marking someone hides every
+// alert of theirs for good and keeps them out of the stats. HubSpot contacts
+// with an Instructor Type, or a lead status in LEAD_ALERTS_NOT_LEAD_STATUSES
+// (default "Potential Employee"), are skipped by themselves.
+export const NOT_LEAD_REASONS = ["Instructor", "Staff", "Supplier or agent", "Other brand", "Spam or test", "Other"];
+export const NOT_LEAD = "Not a lead";
+export const isNotLeadReason = (r) => clean(r).startsWith(NOT_LEAD);
+const NOT_LEAD_STATUSES = () => (process.env.LEAD_ALERTS_NOT_LEAD_STATUSES ?? "Potential Employee")
+  .split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+/** Why HubSpot says this contact isn't a lead (instructor, potential employee), or null. */
+export function hubspotNotLead(p) {
+  if (!p) return null;
+  if (clean(p.instructor_type)) return `Instructor (${clean(p.instructor_type)} in HubSpot)`;
+  const st = clean(p.hs_lead_status);
+  if (st && NOT_LEAD_STATUSES().includes(st.toLowerCase())) return `Lead status ${st} in HubSpot`;
+  return null;
+}
+
 export const CLOSE_REASONS = ["Interview booked", "Applied", "Paid", "Not interested", "Unresponsive (day 14)", "Out of market", "Wrong number"];
 
 // The tracks in the "Lead follow-up playbook" doc. `day` counts from when the
@@ -276,6 +294,17 @@ export const SCHEMA_SQL = [
      hubspot_error    TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS lead_alert_notes_person_idx ON lead_alert_notes (person_key, created_at DESC)`,
+  // allowed = "this IS a lead" (restored): beats HubSpot's instructor flags.
+  `CREATE TABLE IF NOT EXISTS lead_alert_not_leads (
+     person_key     TEXT PRIMARY KEY,
+     email          TEXT,
+     contact_id     TEXT,
+     reason         TEXT,
+     allowed        BOOLEAN NOT NULL DEFAULT false,
+     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+     created_by     TEXT,
+     created_email  TEXT
+   )`,
 ];
 
 let _schemaReady = null;
@@ -610,7 +639,8 @@ export async function hubspotNewLeads(sinceMs) {
 // contact; messages come from the inbox; missed calls from Aircall's logs.
 
 const ACTION_PROPS = ["email", "firstname", "lastname", "phone", "mobilephone", "company_tag", "hs_analytics_source",
-  "recent_conversion_event_name", "recent_conversion_date", "hs_sales_email_last_replied", "hs_email_last_reply_date"];
+  "recent_conversion_event_name", "recent_conversion_date", "hs_sales_email_last_replied", "hs_email_last_reply_date",
+  "instructor_type", "hs_lead_status"];
 
 export async function searchContactIds(filterGroups, sortProp) {
   const ids = [];
@@ -1218,8 +1248,16 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
     } catch (e) { report.errors.push(`hubspot lookup: ${e.message}`); }
   }
 
+  // 4b. Not leads (instructors, staff, people marked "Not a lead") never alert.
+  let cands = [...neonC, ...actions, ...leads];
+  try {
+    const { keep, skipped } = await dropNotLeads(cands);
+    cands = keep;
+    report.notLeads = skipped;
+  } catch (e) { report.errors.push(`not-leads: ${e.message}`); }
+
   // 5. Store. Only rows inserted by THIS pass get pushed.
-  const fresh = await insertEvents([...neonC, ...actions, ...leads]);
+  const fresh = await insertEvents(cands);
   report.inserted = fresh.length;
   report.newIds = fresh.map((e) => e.id);
 
@@ -1260,6 +1298,12 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
     }
   } catch (e) { report.errors.push(`auto-close: ${e.message}`); }
 
+  // 7a. Open alerts for people HubSpot now marks as instructors: close them.
+  if (hsToken()) {
+    try { await notLeadSweep(now, report); }
+    catch (e) { report.errors.push(`not-lead sweep: ${e.message}`); }
+  }
+
   // 7b. Inbox messages: closed when we've replied in the thread.
   if (hsToken()) {
     try { await threadClosePass(now, report); }
@@ -1281,6 +1325,113 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
   return report;
 }
 
+// ── not a lead ──────────────────────────────────────────────────────────────
+
+/** The "Not a lead" list: { byEmail, byContact } → row. */
+export async function notLeadIndex() {
+  await ensureSchema();
+  const rows = await q(`SELECT * FROM lead_alert_not_leads`);
+  const byEmail = new Map(), byContact = new Map();
+  for (const r of rows) {
+    if (r.email) byEmail.set(clean(r.email).toLowerCase(), r);
+    if (r.contact_id) byContact.set(String(r.contact_id), r);
+  }
+  return { byEmail, byContact, find: (e) => byEmail.get(clean(e.email).toLowerCase()) || byContact.get(clean(e.contact_id ?? e.contactId)) || null };
+}
+
+/** Drop candidates who aren't leads: marked in the app, or flagged in HubSpot. */
+export async function dropNotLeads(cands) {
+  if (!cands.length) return { keep: [], skipped: 0 };
+  const idx = await notLeadIndex();
+  const ids = [...new Set(cands.map((c) => clean(c.contact_id)).filter(Boolean))];
+  const props = ids.length && hsToken() ? await readContacts(ids, ["instructor_type", "hs_lead_status"]) : new Map();
+  const keep = cands.filter((c) => {
+    const row = idx.find(c);
+    if (row) return row.allowed;
+    return !hubspotNotLead(props.get(clean(c.contact_id)));
+  });
+  return { keep, skipped: cands.length - keep.length };
+}
+
+async function closeAsNotLead(ids, reason, by) {
+  if (!ids.length) return [];
+  const rows = await q(
+    `UPDATE lead_alert_events
+        SET handled_how = CASE WHEN handled_at IS NULL THEN $3 ELSE handled_how END,
+            handled_by  = CASE WHEN handled_at IS NULL THEN $4 ELSE handled_by END,
+            handled_at  = coalesce(handled_at, now()),
+            closed_reason = $2, closed_at = now()
+      WHERE id = ANY($1::text[]) RETURNING id`, [ids, `${NOT_LEAD}: ${reason}`, NOT_LEAD, by]);
+  await completeOpenFollowUps(ids, NOT_LEAD, by);
+  return rows.map((r) => r.id);
+}
+
+// Every alert for this person: same email, or same HubSpot contact.
+async function personAllIds(ev) {
+  const rows = await q(`SELECT id FROM lead_alert_events
+                         WHERE id = $1 OR ($2 <> '' AND lower(email) = $2) OR ($3 <> '' AND contact_id = $3)`,
+    [ev.id, clean(ev.email).toLowerCase(), clean(ev.contact_id)]);
+  return rows.map((r) => r.id);
+}
+
+/** "Not a lead" on a card: hide this person for good (and their follow-ups). */
+export async function markNotLead(eventId, reason, user) {
+  await ensureSchema();
+  const r = clean(reason);
+  if (!NOT_LEAD_REASONS.includes(r)) throw Object.assign(new Error("Choose why they're not a lead."), { status: 400 });
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
+  if (!ev) throw notFound();
+  const by = user.name || user.email;
+  await q(`INSERT INTO lead_alert_not_leads (person_key, email, contact_id, reason, allowed, created_by, created_email)
+           VALUES ($1, $2, $3, $4, false, $5, $6)
+           ON CONFLICT (person_key) DO UPDATE SET reason = $4, allowed = false, email = coalesce($2, lead_alert_not_leads.email),
+             contact_id = coalesce($3, lead_alert_not_leads.contact_id), created_at = now(), created_by = $5, created_email = $6`,
+    [personKey(ev), clean(ev.email).toLowerCase() || null, clean(ev.contact_id) || null, r, by, clean(user.email).toLowerCase() || null]);
+  const ids = await closeAsNotLead(await personAllIds(ev), r, by);
+  return { ids };
+}
+
+/** Undo "Not a lead": reopen their alerts and let future ones through (even if HubSpot says instructor). */
+export async function restoreLead(eventId, user) {
+  await ensureSchema();
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
+  if (!ev) throw notFound();
+  const by = user.name || user.email;
+  await q(`INSERT INTO lead_alert_not_leads (person_key, email, contact_id, reason, allowed, created_by, created_email)
+           VALUES ($1, $2, $3, NULL, true, $4, $5)
+           ON CONFLICT (person_key) DO UPDATE SET reason = NULL, allowed = true, created_at = now(), created_by = $4, created_email = $5`,
+    [personKey(ev), clean(ev.email).toLowerCase() || null, clean(ev.contact_id) || null, by, clean(user.email).toLowerCase() || null]);
+  // Other rows for the same person (matched by contact id) are allowed too.
+  await q(`UPDATE lead_alert_not_leads SET allowed = true, reason = NULL
+            WHERE ($1 <> '' AND lower(email) = $1) OR ($2 <> '' AND contact_id = $2)`,
+    [clean(ev.email).toLowerCase(), clean(ev.contact_id)]);
+  const rows = await q(
+    `UPDATE lead_alert_events
+        SET handled_at  = CASE WHEN handled_how = $2 THEN NULL ELSE handled_at END,
+            handled_by  = CASE WHEN handled_how = $2 THEN NULL ELSE handled_by END,
+            handled_how = CASE WHEN handled_how = $2 THEN NULL ELSE handled_how END,
+            closed_reason = NULL, closed_at = NULL
+      WHERE id = ANY($1::text[]) AND closed_reason LIKE $3 RETURNING id`, [await personAllIds(ev), NOT_LEAD, `${NOT_LEAD}%`]);
+  return { ids: rows.map((x) => x.id) };
+}
+
+/** Close open alerts (last 7 days) for contacts HubSpot now flags as instructors. */
+async function notLeadSweep(now, report) {
+  const open = await q(`SELECT id, email, contact_id FROM lead_alert_events
+                         WHERE handled_at IS NULL AND contact_id IS NOT NULL AND occurred_at > $1 LIMIT 200`,
+    [new Date(now - FEED_DAYS * 86_400_000).toISOString()]);
+  if (!open.length) return;
+  const idx = await notLeadIndex();
+  const props = await readContacts(open.map((o) => o.contact_id), ["instructor_type", "hs_lead_status"]);
+  for (const o of open) {
+    if (idx.find(o)?.allowed) continue;
+    const why = hubspotNotLead(props.get(String(o.contact_id)));
+    if (!why) continue;
+    await closeAsNotLead([o.id], why, "HubSpot");
+    report.notLeadsClosed = (report.notLeadsClosed || 0) + 1;
+  }
+}
+
 // ── feed ────────────────────────────────────────────────────────────────────
 
 export function toClient(r) {
@@ -1300,6 +1451,7 @@ export function toClient(r) {
     handledBy: r.handled_by || "",
     handledHow: r.handled_how || "",
     closedReason: r.closed_reason || "",
+    notLead: isNotLeadReason(r.closed_reason),
     mergedInto: r.merged_into || null,
     tier: r.tier || "",
     personKey: personKey(r),
@@ -1394,13 +1546,13 @@ export async function feedFor(email, now = Date.now()) {
     f.suggest = ev?.suggest || null;
   }
   // Stats count people, not alerts: folded duplicates don't count twice.
-  const recent = events.filter((e) => !e.mergedInto && Date.parse(e.occurredAt) > now - FEED_DAYS * 86_400_000);
+  const recent = events.filter((e) => !e.mergedInto && !e.notLead && Date.parse(e.occurredAt) > now - FEED_DAYS * 86_400_000);
   const st = stats(recent, now);
   st.followUpsDue = followUps.filter((f) => Date.parse(f.dueAt) <= now).length;
   st.needsFollowUp = events.filter((e) => e.needsFollowUp).length;
   return {
     events, followUps, seenAt, newCount: events.filter((e) => e.isNew).length, stats: st, prefs,
-    playbook: { outcomes: OUTCOMES, actions: NEXT_ACTIONS, closeReasons: CLOSE_REASONS },
+    playbook: { outcomes: OUTCOMES, actions: NEXT_ACTIONS, closeReasons: CLOSE_REASONS, notLeadReasons: NOT_LEAD_REASONS },
   };
 }
 

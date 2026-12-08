@@ -10,6 +10,8 @@
 //   POST /api/lead-alerts/followup      { eventId, next | close }  set the next follow-up for a lead
 //                                       that has none (e.g. HubSpot closed it from a logged call)
 //   POST /api/lead-alerts/followup-done { id, outcome, next | close }  a follow-up is done → set the next
+//   POST /api/lead-alerts/not-lead      { id, reason } not a lead (instructor, staff…): closes all their alerts,
+//                                       no more alerts for them, left out of stats · { id, undo: true } restores
 //   POST /api/lead-alerts/note          { eventId, body }  a note on the person (also saved to HubSpot)
 //   POST /api/lead-alerts/coverage      { days? }  every HubSpot/our action vs. the alerts raised (default 7 days)
 //   POST /api/lead-alerts/report        { from?, to?, format? }  efficacy report (all time when no from);
@@ -28,7 +30,7 @@ import { verifiedUser, actorName } from "./_shared/identity.mjs";
 import {
   accessChecker, feedFor, markSeen, setHandled, saveSubscription, removeSubscription,
   subscriptionsFor, testPush, savePrefs, runScan, vapidPublicKey, FOLLOW_UP_MIN, REMIND_AFTER_MIN,
-  logContact, setFollowUp, completeFollowUp, noteFor,
+  logContact, setFollowUp, completeFollowUp, noteFor, markNotLead, restoreLead,
 } from "./_shared/lead-alerts.mjs";
 import { buildReport, reportCsv, overviewFor, buildCoverage } from "./_shared/lead-alerts-insights.mjs";
 
@@ -114,6 +116,12 @@ export default async (req) => {
         const id = String(body.id || "");
         if (!id) return json({ error: "id required" }, 400);
         return json({ ok: true, ...(await completeFollowUp(id, { outcome: body.outcome, next: body.next, close: body.close, note: body.note }, who(user))) });
+      }
+
+      case "not-lead": {
+        const id = String(body.id || "");
+        if (!id) return json({ error: "id required" }, 400);
+        return json({ ok: true, ...(body.undo ? await restoreLead(id, who(user)) : await markNotLead(id, body.reason, who(user))) });
       }
 
       case "note": {

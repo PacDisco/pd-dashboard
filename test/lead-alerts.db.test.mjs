@@ -96,6 +96,9 @@ const fetchImpl = async (url, init) => {
     })));
     return ok({ results: hits.map(([id]) => ({ id })) });
   }
+  if (url.endsWith("/crm/v3/objects/contacts/batch/read") && body.properties?.includes("instructor_type") && !body.properties.includes("recent_conversion_date")) {
+    return ok({ results: body.inputs.map((i) => ({ id: i.id, properties: hub.people[i.id] || {} })) });
+  }
   if (url.endsWith("/crm/v3/objects/contacts/batch/read") && body.properties?.includes("recent_conversion_date")) {
     return ok({ results: body.inputs.filter((i) => hub.people[i.id]).map((i) => ({ id: i.id, properties: hub.people[i.id] })) });
   }
@@ -805,6 +808,64 @@ test("coverage: every action checked; untagged Pacific Discovery forms and inbox
   assert.equal(src("Quiz").missed.length, 0, "quiz rows from before go-live don't count");
   assert.ok(c.totals.missed >= 3);
   assert.equal(c.totals.actions, c.sources.reduce((n, s) => n + s.actions, 0));
+});
+
+test("not a lead: instructors in HubSpot never alert; marking someone closes everything of theirs, keeps them out of stats; restore undoes it", async () => {
+  const t0 = Date.now() + 30 * 60_000;
+  // 1. An instructor (Instructor Type set) fills in a form: no alert.
+  hub.people["930"] = { email: "guide@x.com", firstname: "Ian", lastname: "Structor", company_tag: "Pacific Discovery", instructor_type: "Returning",
+    recent_conversion_event_name: "Contact Us - Get in Touch | Pacific Discovery: PD | Contact Us Form", recent_conversion_date: new Date(t0).toISOString() };
+  let r = await LA.runScan({ log: quiet, now: t0 + 1000 });
+  assert.deepEqual(r.errors, []);
+  assert.ok(!r.newIds.some((id) => id.startsWith("form:930:")), "instructor's form didn't alert");
+  assert.ok(r.notLeads >= 1);
+
+  // 2. HubSpot marks someone with an open alert as a Potential Employee: the scan closes it.
+  await sql.query(`INSERT INTO lead_alert_events (id, type, occurred_at, email, name, contact_id) VALUES ('t:931', 'message', $1, 'cv@x.com', 'Cara Vee', '931')`,
+    [new Date(t0).toISOString()]);
+  hub.people["931"] = { email: "cv@x.com", hs_lead_status: "Potential Employee" };
+  r = await LA.runScan({ log: quiet, now: t0 + 2000 });
+  let cara = await one(`SELECT * FROM lead_alert_events WHERE id = 't:931'`);
+  assert.equal(cara.closed_reason, "Not a lead: Lead status Potential Employee in HubSpot");
+  assert.equal(cara.handled_how, "Not a lead");
+  assert.equal(r.notLeadsClosed, 1);
+
+  // 3. Mark Rita (a reply AND a voicemail, same contact) not a lead by hand.
+  const user = { name: "Megan", email: "advisor@pd.org" };
+  const ritaReply = await one(`SELECT * FROM lead_alert_events WHERE id LIKE 'reply:913:%'`);
+  await sql.query(`INSERT INTO lead_alert_followups (event_id, due_at, action) VALUES ($1, $2, 'Call')`, [ritaReply.id, new Date(t0 + 86_400_000).toISOString()]);
+  await assert.rejects(() => LA.markNotLead(ritaReply.id, "Because", user), /Choose why/);
+  const m = await LA.markNotLead(ritaReply.id, "Staff", user);
+  assert.ok(m.ids.includes("call:82"), "the voicemail (same contact, no email) closes too");
+  for (const id of m.ids) assert.equal((await one(`SELECT closed_reason FROM lead_alert_events WHERE id = $1`, [id])).closed_reason, "Not a lead: Staff");
+  assert.equal((await one(`SELECT count(*)::int AS n FROM lead_alert_followups WHERE event_id = $1 AND done_at IS NULL`, [ritaReply.id])).n, 0, "her follow-ups end");
+  const feed = await LA.feedFor("advisor@pd.org", t0 + 3000);
+  const fr = feed.events.find((e) => e.id === ritaReply.id);
+  assert.equal(fr.notLead, true);
+  assert.equal(fr.needsFollowUp, false);
+  assert.ok(feed.playbook.notLeadReasons.includes("Instructor"));
+  // Out of the report and coverage.
+  const rep = await IA.buildReport({ viewerEmail: "advisor@pd.org", now: t0 + 3000 });
+  assert.ok(!rep.rows.some((x) => /rita@x.com|cv@x.com/.test(x.email || "")), "not-leads aren't report rows");
+  assert.ok(rep.notLeads >= 2);
+  // Her next reply doesn't alert.
+  hub.people["913"].hs_sales_email_last_replied = new Date(t0 + 4000).toISOString();
+  r = await LA.runScan({ log: quiet, now: t0 + 5000 });
+  assert.ok(!r.newIds.some((id) => id.startsWith("reply:913:")));
+  const cov = await IA.buildCoverage({ days: 7, now: t0 + 20 * 60_000 });
+  assert.ok(!cov.sources.some((s) => s.missed.some((x) => /Rita|Ian Structor/.test(x.who))), "coverage doesn't call them missed");
+  assert.ok(cov.notLeads >= 2);
+
+  // 4. Restore Cara: her alert reopens, and HubSpot's flag no longer hides her.
+  const back = await LA.restoreLead("t:931", user);
+  assert.deepEqual(back.ids, ["t:931"]);
+  cara = await one(`SELECT * FROM lead_alert_events WHERE id = 't:931'`);
+  assert.equal(cara.closed_reason, null);
+  assert.equal(cara.handled_at, null);
+  r = await LA.runScan({ log: quiet, now: t0 + 6000 });
+  assert.equal((await one(`SELECT handled_at FROM lead_alert_events WHERE id = 't:931'`)).handled_at, null, "the sweep leaves a restored lead alone");
+  const kept = await LA.dropNotLeads([{ id: "x", email: "cv@x.com", contact_id: "931" }, { id: "y", email: "guide@x.com", contact_id: "930" }]);
+  assert.deepEqual(kept.keep.map((c) => c.id), ["x"]);
 });
 
 let failed = 0;

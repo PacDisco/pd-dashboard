@@ -79,6 +79,19 @@ day's worth of old forms and messages.
 - HubSpot private app needs: `conversations.read` (inbox) and read access to
   calls, on top of contacts.
 
+## Not a lead (instructors, staff…)
+
+Instructors, staff, suppliers and the like aren't leads, so they shouldn't take up the advisor's time or count in the stats.
+
+- **Automatic:** a HubSpot contact with an **Instructor Type** (Prospect, Returning, Guru, Blacklist) never raises an alert. Neither does one whose Lead Status is in `LEAD_ALERTS_NOT_LEAD_STATUSES`, which defaults to `Potential Employee`. If HubSpot flags someone who already has an open alert, the scan closes it as "Not a lead".
+- **By hand:** every card has a **Not a lead?** link. The advisor picks Instructor, Staff, Supplier or agent, Other brand, Spam or test, or Other. This:
+  - closes all of the person's alerts (matched by email or HubSpot contact),
+  - ends their follow-ups and completes the HubSpot tasks,
+  - stops any further alerts for them.
+- **Left out of the numbers:** the To do stats, the report and coverage all skip them. The report says how many people were left out.
+- **Restore:** use the link from the Done tab. Restoring also overrides HubSpot's Instructor flag for that person, which helps with an instructor who is also a parent.
+- Nothing is written to HubSpot. Stored in `lead_alert_not_leads`.
+
 ## Coverage check
 
 In the report, **Coverage · last 7 days** lists every action a lead took and

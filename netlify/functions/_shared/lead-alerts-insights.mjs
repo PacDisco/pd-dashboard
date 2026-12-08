@@ -15,6 +15,7 @@
 import {
   query as q, iso, clean, hsReq, hsToken, TYPES, personKey, ensureSchema, prefsFor,
   FOLLOW_UP_MIN, OUTCOMES, notesFor, formTier, searchContactIds, readContacts, channelNames, hubspotMissedCalls, baseline,
+  isNotLeadReason, notLeadIndex, hubspotNotLead,
 } from "./lead-alerts.mjs";
 import { nextAvailableAt } from "./lead-alerts-hours.mjs";
 
@@ -164,7 +165,10 @@ export async function buildReport({ from = null, to = null, viewerEmail = "", no
     if (!byPerson.has(k)) byPerson.set(k, []);
     byPerson.get(k).push(e);
   }
-  const people = [...byPerson.values()].filter((list) => Date.parse(iso(list[0].occurred_at)) >= fromMs);
+  // People marked "Not a lead" (instructors, staff…) aren't counted at all.
+  const inRange = [...byPerson.values()].filter((list) => Date.parse(iso(list[0].occurred_at)) >= fromMs);
+  const people = inRange.filter((list) => !list.some((e) => isNotLeadReason(e.closed_reason)));
+  const notLeadPeople = inRange.length - people.length;
   const emails = [...new Set(people.map((l) => clean(l[0].email).toLowerCase()).filter(Boolean))];
   const ids = people.flat().map((e) => e.id);
   const [apps, fus] = await Promise.all([
@@ -197,6 +201,7 @@ export async function buildReport({ from = null, to = null, viewerEmail = "", no
   return {
     range: { from: from ? new Date(fromMs).toISOString() : null, to: new Date(toMs).toISOString(), unit },
     dataSince: iso(sinceRow[0]?.t),
+    notLeads: notLeadPeople,
     totals: aggregate(rows),
     bySource: groupBy(rows, (r) => r.entry),
     bySpeed: groupBy(rows, (r) => r.speed, SPEED_BUCKETS),
@@ -503,7 +508,12 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
     return same && Math.abs(Date.parse(iso(a.occurred_at)) - t) <= COVER_WINDOW;
   });
   const sources = new Map();
+  const notLeads = await notLeadIndex();
+  let skippedNotLeads = 0;
   const add = (source, item) => {
+    // Instructors, staff and anyone marked "Not a lead" aren't missed leads.
+    const row = notLeads.find({ email: item.email || (String(item.who || "").includes("@") ? item.who : ""), contact_id: item.contactId });
+    if ((row && !row.allowed) || (!row?.allowed && hubspotNotLead(item.props))) { skippedNotLeads++; return; }
     if (!sources.has(source)) sources.set(source, { source, actions: 0, alerted: 0, pending: 0, missed: [] });
     const s = sources.get(source);
     s.actions++;
@@ -542,7 +552,7 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
         const f = formTier(name);
         if (f.skip) continue;                        // quiz/application: checked above from our own tables
         const who = [p.firstname, p.lastname].filter(Boolean).join(" ") || clean(p.email);
-        add(`Form: ${f.label}`, { t, contactId: id, who, what: name.replace(/^.*?:\s*/, ""),
+        add(`Form: ${f.label}`, { t, contactId: id, who, email: p.email, props: p, what: name.replace(/^.*?:\s*/, ""),
           covered: ids.has(`form:${id}:${t}`) || near(p.email, id, t),
           reason: tagged ? "No alert raised" : "Contact isn't tagged Pacific Discovery (Company Tag empty)" });
       }
@@ -557,7 +567,7 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
         const p = rp.get(id); if (!p) continue;
         for (const prop of ["hs_sales_email_last_replied", "hs_email_last_reply_date"]) {
           const t = Date.parse(p[prop] || ""); if (!Number.isFinite(t) || t <= from) continue;
-          add("Email reply", { t, contactId: id, who: [p.firstname, p.lastname].filter(Boolean).join(" ") || clean(p.email), what: "Replied to our email",
+          add("Email reply", { t, contactId: id, email: p.email, props: p, who: [p.firstname, p.lastname].filter(Boolean).join(" ") || clean(p.email), what: "Replied to our email",
             covered: ids.has(`reply:${id}:${t}`) || near(p.email, id, t) });
         }
       }
@@ -582,7 +592,7 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
         const channelName = names.get(String(t.originalChannelId)) || "";
         if (!ours && (/email/i.test(channelName) || String(t.originalChannelId) === "1002")) continue;
         const at = Date.parse(t.latestMessageReceivedTimestamp);
-        add("Inbox message", { t: at, contactId: cid, who: [p.firstname, p.lastname].filter(Boolean).join(" ") || clean(p.email) || "Unknown sender",
+        add("Inbox message", { t: at, contactId: cid, email: p.email, props: p, who: [p.firstname, p.lastname].filter(Boolean).join(" ") || clean(p.email) || "Unknown sender",
           what: `${names.get(String(t.originalChannelId)) || "Inbox"} message`,
           covered: ids.has(`msg:${t.id}:${at}`) || [...ids].some((x) => x.startsWith(`msg:${t.id}:`)) || near(p.email, cid, at),
           reason: ours ? "No alert raised" : "Sender has no Company Tag (set LEAD_ALERTS_INBOX_IDS to cover this inbox)" });
@@ -600,5 +610,5 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
   const list = [...sources.values()].sort((a, b) => b.missed.length - a.missed.length || b.actions - a.actions);
   for (const s of list) s.missed.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const tot = list.reduce((m, s) => ({ actions: m.actions + s.actions, alerted: m.alerted + s.alerted, pending: m.pending + s.pending, missed: m.missed + s.missed.length }), { actions: 0, alerted: 0, pending: 0, missed: 0 });
-  return { days, from: new Date(Math.min(from, ourFrom)).toISOString(), to: new Date(now).toISOString(), totals: tot, sources: list, errors };
+  return { days, from: new Date(Math.min(from, ourFrom)).toISOString(), to: new Date(now).toISOString(), totals: tot, sources: list, notLeads: skippedNotLeads, errors };
 }

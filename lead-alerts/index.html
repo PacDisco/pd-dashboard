@@ -102,6 +102,8 @@
   .act[aria-disabled="true"] { opacity: .35; pointer-events: none; }
   .act.primary { background: var(--pd-green); color: #111; border-color: var(--pd-green); font-weight: 600; font-size: 12.5px; }
   .act.undo { background: transparent; color: var(--muted); }
+  .nl-row { display: flex; justify-content: flex-end; margin-top: 8px; }
+  .chip.notlead { background: #3a3f45; color: #c9d0d6; }
 
   .empty { text-align: center; color: var(--muted); padding: 40px 16px; font-size: 14px; }
   .empty b { display: block; color: var(--text); font-size: 16px; margin-bottom: 4px; }
@@ -321,6 +323,15 @@
       <button class="btn ghost" id="fuCancel">Cancel</button>
       <button class="btn" id="fuSave">Save</button>
     </div>
+  </div>
+</div>
+<div class="sheet-bg" id="nlBg" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="nlTitle">
+    <h2 id="nlTitle">Not a lead?</h2>
+    <p class="lead" id="nlLead"></p>
+    <div class="fu-sec"><h3>Who are they?</h3><div class="picks" id="nlReasons"></div></div>
+    <p class="err" id="nlErr" hidden></p>
+    <div class="btns"><button class="btn ghost" id="nlCancel">Cancel</button></div>
   </div>
 </div>
 <div class="toast" id="toast" hidden></div>
@@ -611,7 +622,9 @@
     const left = due - now;
     const isNew = S.sessionNew.has(e.id);
     let clock;
-    if (e.handledAt) {
+    if (e.notLead) {
+      clock = `<div class="next closed">${esc(e.closedReason)}${e.handledBy && e.handledBy !== "HubSpot" ? " · " + esc(e.handledBy) : ""} · <button class="linky" data-restore="${esc(e.id)}">It is a lead — restore</button></div>`;
+    } else if (e.handledAt) {
       const mins = Math.max(0, Math.round((Date.parse(e.handledAt) - Date.parse(e.clockStartAt || e.occurredAt)) / 60000));
       const who = e.handledBy && e.handledBy !== "HubSpot" ? ` by ${esc(e.handledBy)}` : "";
       clock = `<div class="clock ok">✓ ${esc(e.handledHow || "Contacted")}${who} · ${mins < 60 ? mins + " min" : Math.round(mins / 6) / 10 + " h"} after</div>`;
@@ -632,7 +645,9 @@
     const tel = digits(e.phone);
     const action = (href, icon, label, extra = "") =>
       `<a class="act" ${href ? `href="${esc(href)}"` : 'aria-disabled="true"'} ${extra}>${icon}<span>${label}</span></a>`;
-    const main = e.needsFollowUp
+    const main = e.notLead
+      ? `<button class="act undo" data-restore="${esc(e.id)}">Restore</button>`
+      : e.needsFollowUp
       ? `<button class="act primary" data-setfu="${esc(e.id)}">${ICON.check}<span>Set follow-up</span></button>`
       : e.handledAt
       ? `<button class="act undo" data-undo="${esc(e.id)}">Undo</button>`
@@ -641,6 +656,7 @@
       <div class="row1">
         <span class="chip ${esc(e.type)}">${esc(e.label)}</span>
         ${e.tier === "low" ? '<span class="chip low">Low priority</span>' : ""}
+        ${e.notLead ? '<span class="chip notlead">Not a lead</span>' : ""}
         ${isNew ? '<span class="newdot">NEW</span>' : ""}
         ${e.offHours && !e.handledAt ? '<span class="chip off">off-hours</span>' : ""}
         <span class="when" title="${esc(new Date(e.occurredAt).toLocaleString())}">${dayTime(e.occurredAt)} · ${ago(age)}</span>
@@ -649,7 +665,7 @@
       ${e.detail || e.source ? `<p class="detail">${esc([e.detail, e.source].filter(Boolean).join(" · "))}</p>` : ""}
       <p class="sub">${esc([e.email, e.phone].filter(Boolean).join(" · "))}</p>
       ${(e.also || []).length ? `<p class="also">Also: ${e.also.map((a) => `<b>${esc(a.label)}</b>${a.detail ? " · " + esc(a.detail) : ""} · ${esc(clockTime(a.occurredAt))}`).join("<br>")}</p>` : ""}
-      ${aiSlot(e.id, (!e.handledAt && e.tier !== "low") || e.needsFollowUp)}
+      ${e.notLead ? "" : aiSlot(e.id, (!e.handledAt && e.tier !== "low") || e.needsFollowUp)}
       ${notesBlock(e.id, e.notes)}
       ${clock}
       <div class="actions">
@@ -658,7 +674,39 @@
         ${action(e.hubspotUrl || "", ICON.hub, "HubSpot", 'target="_blank" rel="noopener"')}
         ${main}
       </div>
+      ${e.notLead ? "" : `<div class="nl-row"><button class="linky" data-notlead="${esc(e.id)}">Not a lead? (instructor, staff…)</button></div>`}
     </article>`;
+  }
+
+  // ── not a lead ───────────────────────────────────────────────────────────
+  let nlId = null;
+  function openNotLead(id) {
+    const e = S.data.events.find((x) => x.id === id); if (!e) return;
+    nlId = id;
+    $("nlLead").textContent = `${e.name || e.email || "This person"} — every alert for them closes, no more alerts come in for them, and they're left out of the stats. You can restore them from Done.`;
+    $("nlReasons").innerHTML = (S.data.playbook?.notLeadReasons || ["Instructor", "Staff", "Supplier or agent", "Other brand", "Spam or test", "Other"])
+      .map((r) => `<button class="pick" data-nlreason="${esc(r)}">${esc(r)}</button>`).join("");
+    $("nlErr").hidden = true;
+    $("nlBg").hidden = false;
+  }
+  $("nlReasons") && $("nlReasons").addEventListener("click", async (ev) => {
+    const b = ev.target.closest("[data-nlreason]"); if (!b || !nlId) return;
+    b.disabled = true;
+    try {
+      await api("/api/lead-alerts/not-lead", { id: nlId, reason: b.dataset.nlreason });
+      $("nlBg").hidden = true;
+      toast(`Marked not a lead (${b.dataset.nlreason}). Restore from Done.`, 3500);
+      await refresh({ quiet: true });
+    } catch (e) { $("nlErr").textContent = e.message; $("nlErr").hidden = false; b.disabled = false; }
+  });
+  $("nlCancel").onclick = () => ($("nlBg").hidden = true);
+  $("nlBg").addEventListener("click", (ev) => { if (ev.target === $("nlBg")) $("nlBg").hidden = true; });
+  async function restoreLead(id) {
+    try {
+      await api("/api/lead-alerts/not-lead", { id, undo: true });
+      toast("Restored as a lead");
+      await refresh({ quiet: true });
+    } catch (e) { toast(e.message); }
   }
 
   // ── AI overview ──────────────────────────────────────────────────────────
@@ -768,7 +816,7 @@
     const maxP = Math.max(1, ...d.trend.map((x) => x.people));
     const since = d.dataSince ? new Date(d.dataSince).toLocaleDateString([], { month: "short", day: "numeric", year: "numeric" }) : "";
     el.innerHTML = head + `
-      <p class="rp-note">${R.range === "all" ? `All time, since Lead Alerts started (${esc(since)}).` : "People whose first alert was in this period."} One row per person: a lead ad then a quiz from the same person counts once. Applied and paid are followed to today, so recent weeks look lower until people have had time to decide.</p>
+      <p class="rp-note">${R.range === "all" ? `All time, since Lead Alerts started (${esc(since)}).` : "People whose first alert was in this period."} One row per person: a lead ad then a quiz from the same person counts once.${d.notLeads ? ` ${d.notLeads} ${d.notLeads === 1 ? "person" : "people"} marked not a lead (instructors, staff…) left out.` : ""} Applied and paid are followed to today, so recent weeks look lower until people have had time to decide.</p>
       <div class="rp-tiles">
         ${tile(t.people, "People")}${tile(pc(t.contactedPct), "Contacted")}${tile(dur(t.medianMinutes), "Median reply")}
         ${tile(pc(t.withinHourPct), "In 1 hr")}${tile(pc(t.reachedPct), "Reached")}${tile(pc(t.submittedPct), "Applied")}${tile(pc(t.paidPct), "Paid")}
@@ -803,7 +851,7 @@
       ? `<b style="color:var(--red)">${t.missed} action${t.missed === 1 ? "" : "s"} got no alert.</b>`
       : `<b style="color:var(--pd-green)">Every action got an alert.</b>`;
     const missed = c.sources.flatMap((s) => s.missed.map((m) => ({ ...m, source: s.source }))).slice(0, 30);
-    return h + `<p class="rp-note">${verdict} ${t.actions} actions, ${t.alerted} alerted${t.pending ? `, ${t.pending} just now (next scan)` : ""}. Checks wider than the scan, so untagged contacts show up here.</p>
+    return h + `<p class="rp-note">${verdict} ${t.actions} actions, ${t.alerted} alerted${t.pending ? `, ${t.pending} just now (next scan)` : ""}${c.notLeads ? `, ${c.notLeads} from instructors or people marked not a lead left out` : ""}. Checks wider than the scan, so untagged contacts show up here.</p>
       ${tbl(["Action", "Actions", "Alerted", "Missed"], c.sources.map((s) => [s.source, s.actions, s.alerted, s.missed.length ? `<b style="color:var(--red)">${s.missed.length}</b>` : "0"]))}
       ${missed.length ? `<h3 class="rp-h">Missed</h3><div class="notes" id="rpMissed">${missed.map((m) => `<p class="n"><b>${esc(m.who)}</b> · ${esc(m.source)}${m.what ? ": " + esc(m.what) : ""}
         <span class="by">${esc(new Date(m.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))} · ${esc(m.reason)}${m.hubspotUrl ? ` · <a href="${esc(m.hubspotUrl)}" target="_blank" rel="noopener" style="color:var(--pd-teal)">HubSpot</a>` : ""}</span></p>`).join("")}</div>` : ""}
@@ -1142,6 +1190,10 @@
     if (setfu) openFollowUp("set", setfu.dataset.setfu);
     if (fudone) openFollowUp("done", fudone.dataset.fudone);
     if (undo) undoHandled(undo.dataset.undo);
+    const nl = ev.target.closest("[data-notlead]");
+    const rs = ev.target.closest("[data-restore]");
+    if (nl) openNotLead(nl.dataset.notlead);
+    if (rs) restoreLead(rs.dataset.restore);
   });
   document.querySelectorAll(".tab").forEach((t) => (t.onclick = () => { S.tab = t.dataset.tab; render(); }));
   $("refreshBtn").onclick = () => refresh();
