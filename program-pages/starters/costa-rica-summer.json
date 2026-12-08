@@ -1,9 +1,9 @@
 {
   "v": 1,
-  "name": "Costa Rica Summer Program",
+  "name": "Costa Rica Wildlife Rescue Summer Program",
   "seo": {
-    "title": "Costa Rica Summer Program | Pacific Discovery",
-    "description": "Costa Rica in 4 weeks: an organic farm stay, rainforest hikes, surf lessons in Uvita, a Golfo Dulce kayak expedition, wildlife rescue volunteering and Pacuare rafting. Ages 17–22.",
+    "title": "Costa Rica Wildlife Rescue Summer Program | Pacific Discovery",
+    "description": "Two weeks in Costa Rica for 17–22 year olds: volunteer at a wildlife rescue center, plant trees in the cloud forest, hike to Nauyaca Waterfalls, explore Manuel Antonio and go white-water rafting.",
     "ogImage": "https://www.pacificdiscovery.org/library/images/Program%20Featured%20Images/costa-rica-college-summer.png"
   },
   "settings": {
@@ -72,9 +72,9 @@
     }
   ],
   "hero": {
-    "eyebrow": "Summer program · Costa Rica",
-    "headline": "A summer of hiking, paddling and wildlife care in Costa Rica",
-    "intro": "Hike between rural ecolodges, learn to surf in Uvita, kayak the Golfo Dulce, volunteer at a wildlife rescue center and raft the Pacuare River.",
+    "eyebrow": "Summer program · Costa Rica · 2 weeks",
+    "headline": "Care for rescued wildlife, then help restore the forests they need",
+    "intro": "Spend four days at a wildlife rescue center, plant trees in the cloud forest, hike to waterfalls near Uvita, meet sloths and monkeys in Manuel Antonio and finish with white-water rafting.",
     "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/Costa%20Rica%20Mini%20Semester%206.png",
     "imageAlt": "Group in helmets and life jackets with paddles on a riverbank",
     "imageFocus": "",
@@ -91,37 +91,37 @@
     "countries": "Costa Rica",
     "start": "San José, Costa Rica",
     "finish": "San José, Costa Rica",
-    "weeks": 4,
+    "weeks": 2,
     "groupMax": 14,
     "ages": "17–22",
-    "tuition": 7950,
+    "tuition": 5700,
     "promoPrice": "",
     "promoText": "",
     "promoEnds": "",
     "flightsEstimate": 1000,
-    "activityLevel": "High",
+    "activityLevel": "Medium",
     "credit": "Optional · University of Montana"
   },
   "why": {
     "heading": "What makes this program different",
     "items": [
       {
-        "title": "Three expedition-style adventures",
-        "body": "Hike between Los Campesinos Ecolodge and Ranchos Tinamú, kayak the Golfo Dulce over several days, and raft in and out of the Pacuare River.",
-        "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/PacificDiscovery_20.jpg",
-        "imageAlt": "Surfer carrying a board through the whitewater"
-      },
-      {
-        "title": "Hands-on wildlife rescue",
-        "body": "Several days volunteering at an animal rescue center near Alajuela, helping care for animals like sloths and howler monkeys.",
+        "title": "Four days of hands-on wildlife rescue",
+        "body": "Work alongside keepers and vets at a rescue center near Alajuela, preparing diets, cleaning enclosures and building enrichment for monkeys, sloths and birds.",
         "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/PacificDiscovery%20-%20animals.jpg",
         "imageAlt": "Young sloths wrapped in a towel in a blue tub"
       },
       {
-        "title": "Life on rural farms",
-        "body": "Glamping on a working organic farm with a spice tour, a community volunteer project in Naranjito and tree planting at Ranchos Tinamú.",
+        "title": "From rescue to rewilding",
+        "body": "See the whole story: the animals that need care, then the habitats they return to. Plant trees for a cloud forest biological corridor and at a working farm near Manuel Antonio.",
         "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/PacificDiscovery_21.jpg",
         "imageAlt": "Students in gloves pulling weeds from long grass"
+      },
+      {
+        "title": "Adventure built in",
+        "body": "Hike to the Nauyaca Waterfalls, take a free day on the coast to surf or relax, walk Manuel Antonio National Park and take on the rapids on a white-water rafting trip.",
+        "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/Costa%20Rica%20Mini%20Semester%206.png",
+        "imageAlt": "Group in helmets and life jackets with paddles on a riverbank"
       },
       {
         "title": "All-inclusive On The Ground",
@@ -133,46 +133,38 @@
   },
   "route": {
     "heading": "Your journey at a glance",
-    "mapImage": "https://pd-program-pages.netlify.app/_pd/maps/costa-rica-summer.png",
-    "mapAlt": "Route map from San José to the Pacific coast and Golfo Dulce, then Alajuela, Sarapiquí and the Pacuare River and back to San José",
+    "mapImage": "",
+    "mapAlt": "Route map from San José to a wildlife rescue center in Alajuela, the cloud forest at San Isidro de Dota, Uvita and Manuel Antonio on the Pacific coast, and back to San José",
     "phases": [
       {
         "label": "Week 1",
-        "text": "An organic farm in Villa Nueva Naranjo, Manuel Antonio National Park and a hike to Los Campesinos Ecolodge"
+        "text": "Arrival in San José, four days at a wildlife rescue center near Alajuela, then tree planting and night tours in the cloud forest at San Isidro de Dota"
       },
       {
         "label": "Week 2",
-        "text": "A 16 km hike to Ranchos Tinamú, then surf lessons in Uvita"
-      },
-      {
-        "label": "Week 3",
-        "text": "A kayak expedition on the Golfo Dulce, then volunteering at a wildlife rescue center near Alajuela"
-      },
-      {
-        "label": "Week 4",
-        "text": "A yoga retreat in Sarapiquí, rafting on the Pacuare River and a return to San José"
+        "text": "Uvita and the Nauyaca Waterfalls, a free day on the coast, Manuel Antonio National Park, farm tree planting and white-water rafting before returning to San José"
       }
     ]
   },
   "stay": {
     "heading": "Where you’ll stay",
-    "intro": "",
+    "intro": "Accommodation is simple, comfortable and shared, chosen to keep us close to the work and the wildlife.",
     "items": [
       {
-        "title": "Ecolodges & lodges",
-        "body": "Los Campesinos Ecolodge, Ranchos Tinamú, Epic Adventure Lodge in Sarapiquí and Pacuare River Eco Lodge.",
+        "title": "Volunteer house",
+        "body": "Shared rooms close to the wildlife rescue center during our four days of volunteering.",
         "image": "",
         "imageAlt": ""
       },
       {
-        "title": "Glamping & kayak camp",
-        "body": "Glamping on a working organic farm in Villa Nueva Naranjo, and Dolphin Quest Camp during the Golfo Dulce kayak expedition.",
+        "title": "Mountain lodge & cabins",
+        "body": "A lodge in the cloud forest at San Isidro de Dota, then cabins near the beach in Uvita.",
         "image": "",
         "imageAlt": ""
       },
       {
-        "title": "Cabins, hotels & the rescue center",
-        "body": "Cabinas El Tecal in Uvita, hotels in San José and Golfito, and nights at the wildlife rescue center.",
+        "title": "Farm lodge & hotels",
+        "body": "A lodge on a working farm near Manuel Antonio, and hotels in San José at the start and end of the program.",
         "image": "",
         "imageAlt": ""
       }
@@ -184,34 +176,18 @@
     "note": "This is a guide to what you can expect to do on program. The order in which activities occur might vary. Itineraries are subject to change.",
     "weeks": [
       {
-        "title": "Organic farm & Los Campesinos",
-        "location": "San José → Villa Nueva Naranjo → Naranjito, Costa Rica",
-        "body": "You’ll meet your Program Instructors in San José, then we transfer to a working organic farm in Villa Nueva Naranjo for glamping and orientation. A spice tour introduces local spices, flowers and medicinal plants, and we spend a day in Manuel Antonio National Park.\n\nNext we hike 8 km from Brisas del Nara to Los Campesinos Ecolodge, finishing with a trapiche tour and a welcome barbecue. Horseback riding, the Los Campesinos trails and a soccer game follow, then a volunteer project in the community.",
-        "tags": "Orientation, Hiking, Community",
-        "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/PacificDiscovery%20-%20Costa%20Rica.jpg",
-        "imageAlt": "Student carrying a basket of fruit on a forest path"
-      },
-      {
-        "title": "Ranchos Tinamú & surf in Uvita",
-        "location": "Naranjito → San Isidro de Dota → Uvita, Costa Rica",
-        "body": "We hike 16 km from Los Campesinos to Ranchos Tinamú in San Isidro de Dota. Here we spend a day tree planting, take a waterfall hike and head out on a night tour.\n\nThen it’s down to the coast and Cabinas El Tecal in Uvita for surf lessons. Between sessions we hike the Cola de Ballena, visit Nauyaca waterfall and explore Dominical, before transferring to Golfito for an afternoon of kayak expedition practice.",
-        "tags": "Hiking, Conservation, Surfing",
-        "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/PacificDiscovery_20.jpg",
-        "imageAlt": "Surfer carrying a board through the whitewater"
-      },
-      {
-        "title": "Golfo Dulce kayaking & wildlife rescue",
-        "location": "Golfito → Golfo Dulce → Alajuela, Costa Rica",
-        "body": "Our kayak expedition covers 15 km on the Golfo Dulce to Dolphin Quest Camp, then 10 km with a snorkel stop. Back in Golfito we kayak and snorkel some more and explore the town.\n\nAfter a final paddle we transfer to Guácima near Alajuela for an introduction to the animal rescue center. We spend the rest of the week volunteering here, helping with daily care, food preparation and enrichment for animals like sloths and howler monkeys.",
-        "tags": "Kayaking, Snorkeling, Volunteering",
+        "title": "Wildlife rescue & the cloud forest",
+        "location": "San José → Alajuela → San Isidro de Dota, Costa Rica",
+        "body": "¡Pura vida, welcome to Costa Rica! You’ll meet your Program Instructor in San José for orientation and our first team session, then head a short drive away to a wildlife rescue center near Alajuela. For four days we work alongside keepers and vets caring for animals brought in from the illegal pet trade, road strikes, power lines and habitat loss. You’ll prepare diets, clean enclosures, help with feeding rounds and build enrichment for monkeys, sloths and birds, and learn how the vet team decides when an animal is ready for release.\n\nThen we climb into the cloud forest at San Isidro de Dota, home of the resplendent quetzal. Here we plant trees for a biological corridor that gives rescued animals somewhere to return to, hike to a waterfall and head out on a night tour to look for frogs, insects and nocturnal mammals.",
+        "tags": "Orientation, Wildlife rescue, Reforestation",
         "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/PacificDiscovery%20-%20animals.jpg",
         "imageAlt": "Young sloths wrapped in a towel in a blue tub"
       },
       {
-        "title": "Yoga retreat, Pacuare River & farewell",
-        "location": "Alajuela → Sarapiquí → Pacuare → San José, Costa Rica",
-        "body": "We transfer to Epic Adventure Lodge in Sarapiquí for our yoga retreat, followed by a free day.\n\nThen we head to the Pacuare River and raft in to Pacuare River Eco Lodge. From the lodge we hike to an Indigenous village and hold our program wrap, before rafting out and returning to San José, where students depart from Juan Santamaría International Airport.",
-        "tags": "Yoga, Rafting, Program wrap",
+        "title": "Coast, farm & rafting",
+        "location": "San Isidro de Dota → Uvita → Manuel Antonio → San José, Costa Rica",
+        "body": "A dawn bird walk and a morning of forest restoration wrap up our time in the cloud forest. Then we travel down to Uvita on the Pacific coast. We hike through farmland and rainforest to the Nauyaca Waterfalls, then take a free day to choose your own adventure: a surf lesson, a whale and dolphin watching trip, or time on the beach.\n\nNext we move to a working farm near Manuel Antonio. A guided walk in Manuel Antonio National Park brings us face to face with sloths, monkeys, coatis and forest birds, and at the farm we plant trees and learn how local farms are working toward carbon neutrality. On our final day we take on the rapids together on a white-water rafting trip, then head back to San José for a farewell dinner and flights home from Juan Santamaría International Airport.",
+        "tags": "Waterfalls, National park, Rafting, Program wrap",
         "image": "https://www.pacificdiscovery.org/library/images/programs/costa-rica/Costa%20Rica%20Mini%20Semester%206.png",
         "imageAlt": "Group in helmets and life jackets with paddles on a riverbank"
       }
@@ -231,7 +207,7 @@
       },
       {
         "title": "Fitness needed",
-        "body": "High activity level, but no experience is required. Anyone with average fitness and enthusiasm for the outdoors will be fine. Expect hikes of 8 km and 16 km, a multi-day kayak expedition, rafting, surfing and some physical work on conservation projects, like cleaning animal enclosures and planting trees."
+        "body": "Medium activity level, and no experience is required. Anyone with average fitness will be fine. Expect day hikes, physical work at the rescue center like cleaning enclosures and carrying feed, tree planting, and a beginner-friendly rafting trip."
       }
     ]
   },
@@ -239,14 +215,14 @@
     "heading": "Learn while you travel",
     "items": [
       {
-        "title": "Sustainability on working farms",
-        "body": "A spice tour on a working organic farm, a volunteer project in the Naranjito community and tree planting at Ranchos Tinamú.",
+        "title": "Wildlife rescue and rehabilitation",
+        "body": "Learn from keepers and vets how rescued animals are cared for, rehabilitated and assessed for release, and what drives wildlife trafficking.",
         "linkText": "",
         "linkUrl": ""
       },
       {
-        "title": "Wildlife rescue and rehabilitation",
-        "body": "Days at an animal rescue center helping with daily care, food preparation and enrichment for rescued animals.",
+        "title": "Reforestation and biological corridors",
+        "body": "Plant trees in the cloud forest and on a working farm, and learn why connected habitat matters for released animals and for Costa Rica’s biodiversity.",
         "linkText": "",
         "linkUrl": ""
       },
@@ -263,19 +239,19 @@
     "items": [
       {
         "q": "How fit do I need to be?",
-        "a": "This is a high activity program, but no experience is required. Anyone with average fitness and enthusiasm for the outdoors will be fine. Expect hikes of 8 km and 16 km, kayaking, rafting and surfing, plus some physical work on conservation projects. There is downtime scheduled between the expeditions."
+        "a": "This is a medium activity program and no experience is required. Expect day hikes, physical work at the rescue center and tree planting, and a beginner-friendly rafting trip. There is downtime built in, including a free day on the coast."
       },
       {
-        "q": "Do I need to know how to surf, kayak or raft?",
-        "a": "No. You’ll have surf lessons in Uvita, an afternoon of practice in Golfito before the kayak expedition, and the Pacuare rafting needs no previous experience."
+        "q": "Do I need any experience for the rafting?",
+        "a": "No. The rafting trip is guided and suitable for beginners, with a full safety briefing before we get on the water. Surfing on the free day is optional, with lessons available."
       },
       {
         "q": "Where will I stay?",
-        "a": "Mostly ecolodges, lodges and cabins, plus glamping on an organic farm, Dolphin Quest Camp during the kayak expedition and nights at the wildlife rescue center."
+        "a": "A volunteer house near the rescue center, a mountain lodge in the cloud forest, cabins in Uvita, a farm lodge near Manuel Antonio, and hotels in San José. Rooms are shared."
       },
       {
         "q": "What will I do at the wildlife rescue center?",
-        "a": "You’ll help with daily care, food preparation and enrichment activities for animals like sloths and howler monkeys, and physical work like cleaning out enclosures."
+        "a": "You’ll work alongside keepers and vets for four days, preparing diets, cleaning enclosures, helping with feeding rounds and building enrichment for animals like monkeys, sloths and birds. You won’t be handling animals for photos: the goal is to help them return to the wild."
       },
       {
         "q": "What's included, and what isn't?",
@@ -283,7 +259,7 @@
       },
       {
         "q": "How much spending money should I bring?",
-        "a": "About $100 a week for snacks, laundry, personal shopping and optional activities. It varies from student to student."
+        "a": "About $100 a week for snacks, laundry, personal shopping and optional activities on the free day. It varies from student to student."
       },
       {
         "q": "Can I stay in touch with home?",
@@ -341,7 +317,7 @@
         "text": "All expeditions, activities, excursions, volunteer projects and entry fees"
       },
       {
-        "text": "Experienced Program Instructors and local guides"
+        "text": "An experienced Program Instructor and local guides"
       },
       {
         "text": "Informal lectures from resident experts on conservation and eco-tourism"
