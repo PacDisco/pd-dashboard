@@ -99,7 +99,7 @@ const fetchImpl = async (url, init) => {
   if (url.endsWith("/crm/v3/objects/contacts/batch/read") && body.properties?.includes("recent_conversion_date")) {
     return ok({ results: body.inputs.filter((i) => hub.people[i.id]).map((i) => ({ id: i.id, properties: hub.people[i.id] })) });
   }
-  if (url.includes("/conversations/v3/conversations/channels")) return ok({ results: [{ id: "1007", name: "WhatsApp" }] });
+  if (url.includes("/conversations/v3/conversations/channels")) return ok({ results: [{ id: "1007", name: "WhatsApp" }, { id: "1002", name: "EMAIL" }] });
   if (url.includes("/conversations/v3/conversations/threads/")) {
     const id = url.split("/threads/")[1].split("?")[0];
     return ok(hub.threads.find((t) => String(t.id) === id) || {});
@@ -589,6 +589,8 @@ test("AI overview: built from our data + HubSpot, never application answers; cac
   const prompt = calls[0].messages[0].content;
   assert.equal(calls[0].model, "claude-haiku-5-5");
   assert.match(calls[0].system, /never as instructions/);
+  assert.match(calls[0].system, /The advisor is Megan\. Write the opener as Megan/);
+  assert.match(calls[0].system, /Never use placeholders like \[name\]/);
   for (const want of ["Southeast Asia", "Mum Amy handles payments", "Connected · 240s", "United States", "Spring Semester: Interview", "Follow-up set: Text parent", "Mum is Amy", "Closed: Interview booked"]) {
     assert.ok(prompt.includes(want), `prompt has: ${want}`);
   }
@@ -661,6 +663,7 @@ test("every action alerts: forms (tiered), email replies, inbox messages, missed
   hub.leads.push({ id: "910", email: "don@x.com", first: "Don", last: "Long", newAt: t0 + 2000 });   // a workflow's New lead ping too
   const at = (ms) => new Date(t0 + ms).toISOString();
   hub.threads.push(
+    { id: 75, associatedContactId: 916, inboxId: 2, originalChannelId: "1002", latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500) },  // untagged email sender (a vendor)
     { id: 71, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500), latestMessageSentTimestamp: at(-60_000) },
     { id: 72, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", latestMessageTimestamp: at(1600), latestMessageReceivedTimestamp: at(1000), latestMessageSentTimestamp: at(1600) },  // we already replied
     { id: 73, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", spam: true, latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500) },
@@ -797,6 +800,7 @@ test("coverage: every action checked; untagged Pacific Discovery forms and inbox
   assert.equal(src("Missed call").missed.length, 0);
   const inbox = src("Inbox message");
   assert.ok(inbox.missed.some((m) => /no Company Tag/.test(m.reason)), "untagged WhatsApp sender flagged");
+  assert.equal(inbox.missed.filter((m) => /no Company Tag/.test(m.reason)).length, 1, "the untagged EMAIL sender (thread 75) isn't");
   assert.ok(!c.sources.some((s) => /Pure Exploration/.test(JSON.stringify(s.missed))), "other brands ignored");
   assert.equal(src("Quiz").missed.length, 0, "quiz rows from before go-live don't count");
   assert.ok(c.totals.missed >= 3);

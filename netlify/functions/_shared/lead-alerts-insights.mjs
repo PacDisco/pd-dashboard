@@ -437,8 +437,10 @@ export async function overviewFor(id, { refresh = false, now = Date.now() } = {}
   const model = MODEL();
   let overview;
   try {
+    const advisor = clean(process.env.LEAD_ALERTS_ADVISOR_NAME) || "Megan";
     const msg = await callClaude({
-      model, max_tokens: 700, system: OVERVIEW_SYSTEM,
+      model, max_tokens: 700,
+      system: `${OVERVIEW_SYSTEM}\n- The advisor is ${advisor}. Write the opener as ${advisor} ("Hi <their first name>, it's ${advisor} from Pacific Discovery…"). Never use placeholders like [name].`,
       messages: [{ role: "user", content: `Lead data (JSON):\n${JSON.stringify(ctx)}` }],
     });
     const text = (msg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
@@ -574,6 +576,11 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
         const tagVal = clean(p.company_tag);
         const ours = tagVal === "Pacific Discovery" || inboxes.includes(String(t.inboxId));
         if (!ours && tagVal) continue;               // another brand's conversation
+        // Untagged EMAIL senders are mostly vendors, agents and the other
+        // brands' families — not missed leads. New leads arrive untagged on
+        // WhatsApp, Instagram, chat and Messenger, so those are still flagged.
+        const channelName = names.get(String(t.originalChannelId)) || "";
+        if (!ours && (/email/i.test(channelName) || String(t.originalChannelId) === "1002")) continue;
         const at = Date.parse(t.latestMessageReceivedTimestamp);
         add("Inbox message", { t: at, contactId: cid, who: [p.firstname, p.lastname].filter(Boolean).join(" ") || clean(p.email) || "Unknown sender",
           what: `${names.get(String(t.originalChannelId)) || "Inbox"} message`,
