@@ -29,6 +29,7 @@ const db = {
   ],
   calls: [],
   followUps: [],
+  notes: {},          // personKey → [{ id, body, at, by }]
   prefs: { tz: null, schedule: null, always: true, availableNow: true, nextChangeAt: null },
 };
 // One that came in overnight while she was off: its hour starts at 9am tomorrow-ish.
@@ -45,7 +46,7 @@ function feed() {
   const seen = Date.parse(db.seenAt);
   const events = db.events.map((e) => {
     const open = db.followUps.filter((f) => f.eventId === e.id && !f.doneAt);
-    return { handledAt: null, handledBy: "", handledHow: "", closedReason: "", ...e, isNew: Date.parse(e.detectedAt) > seen,
+    return { handledAt: null, handledBy: "", handledHow: "", closedReason: "", ...e, notes: db.notes[e.email] || [], isNew: Date.parse(e.detectedAt) > seen,
       nextFollowUp: open[0] ? { id: open[0].id, dueAt: open[0].dueAt, action: open[0].action } : null,
       needsFollowUp: !!e.handledAt && !e.closedReason && !open.length && (!!e.needs || db.followUps.some((f) => f.eventId === e.id)),
       suggest: suggest(e.type) };
@@ -86,6 +87,7 @@ const server = http.createServer(async (req, res) => {
         return send(200, { ok: true, event: e });
       }
       if (!json.outcome) return send(400, { error: "Choose what happened." });
+      if (json.note) (db.notes[e.email] ||= []).unshift({ id: String(Math.random()), body: json.note, at: new Date().toISOString(), by: "Advisor" });
       if (!json.next && !json.close) return send(400, { error: "Set the next follow-up, or say why there isn't one." });
       Object.assign(e, { handledAt: e.handledAt || new Date().toISOString(), handledBy: e.handledBy || "Advisor", handledHow: json.outcome, closedReason: json.close || "" });
       const f = json.next ? addFu(e.id, json.next) : null;
@@ -96,6 +98,20 @@ const server = http.createServer(async (req, res) => {
       e.needs = false;
       if (json.close) { e.closedReason = json.close; return send(200, { ok: true, followUp: null }); }
       return send(200, { ok: true, followUp: addFu(e.id, json.next) });
+    }
+    if (url.pathname === "/api/lead-alerts/note") {
+      const e = db.events.find((x) => x.id === json.eventId);
+      if (!json.body?.trim()) return send(400, { error: "Write a note first." });
+      const n = { id: String(Math.random()), body: json.body, at: new Date().toISOString(), by: "Advisor", inHubSpot: true };
+      (db.notes[e.email] ||= []).unshift(n);
+      return send(200, { ok: true, note: n });
+    }
+    if (url.pathname === "/api/lead-alerts/coverage") {
+      return send(200, { ok: true, days: 7, totals: { actions: 40, alerted: 38, pending: 0, missed: 2 },
+        sources: [
+          { source: "Form: Contact form", actions: 2, alerted: 1, pending: 0, missed: [{ at: new Date().toISOString(), who: "Don Long", what: "PD | Contact Us Form", reason: "No alert raised", hubspotUrl: "https://app.hubspot.com/x" }] },
+          { source: "Inbox message", actions: 5, alerted: 4, pending: 0, missed: [{ at: new Date().toISOString(), who: "Unknown sender", what: "WhatsApp message", reason: "Sender has no Company Tag (set LEAD_ALERTS_INBOX_IDS to cover this inbox)", hubspotUrl: null }] },
+          { source: "Quiz", actions: 33, alerted: 33, pending: 0, missed: [] }], errors: [] });
     }
     if (url.pathname === "/api/lead-alerts/overview") {
       db.overviewCalls = (db.overviewCalls || 0) + 1;
@@ -455,6 +471,75 @@ test("Report: all time by default, range chips, tables, CSV download", async () 
   assert.match(dl.suggestedFilename(), /^lead-alerts-30-\d{4}-\d{2}-\d{2}\.csv$/);
   await page.click("#rpBack");
   await page.waitForSelector("#list .card");
+  await ctx.close();
+});
+
+test("notes: Add note on a card; the whole history shows on every card for that person; a note goes with Contacted", async () => {
+  db.notes = {};
+  const quiet = { id: "hs:news", type: "form", label: "Form submitted", tier: "low", occurredAt: min(400), detectedAt: min(400), name: "Nell News", email: "nell@example.com", phone: "", detail: "Newsletter sign-up · Footer newsletter sign-up", source: "", hubspotUrl: null };
+  db.events.push(quiet);
+  try {
+    const { ctx, page } = await phone();
+    await page.goto(`${ORIGIN}/lead-alerts/`);
+    await page.waitForSelector("#ev-quiz\\:b [data-addnote]");
+    // Low priority: labelled, never overdue, no AI overview until asked.
+    assert.match(await page.textContent("#ev-hs\\:news"), /Low priority · no push/);
+    assert.equal(await page.$eval("#ev-hs\\:news", (el) => el.classList.contains("overdue")), false);
+    assert.ok(await page.$("#ev-hs\\:news [data-aiload]"));
+    // Add a note.
+    await page.click("#ev-quiz\\:b [data-addnote]");
+    await page.waitForSelector("#fuBg:not([hidden])");
+    assert.equal(await page.textContent("#fuTitle"), "Add a note");
+    assert.equal(await page.isVisible("#fuOutcomeSec"), false);
+    assert.equal(await page.isVisible("#fuNextSec"), false);
+    await page.click("#fuSave");
+    assert.equal(await page.textContent("#fuErr"), "Write a note first.");
+    await page.fill("#fuNote", "Mum prefers WhatsApp");
+    await page.click("#fuSave");
+    await page.waitForSelector("#ev-quiz\\:b .notes .n");
+    const call = db.calls.filter((c) => c.path === "/api/lead-alerts/note").pop();
+    assert.deepEqual(call.body, { eventId: "quiz:b", body: "Mum prefers WhatsApp" });
+    assert.match(await page.textContent("#ev-quiz\\:b .notes"), /Mum prefers WhatsApp/);
+    // A second note → "All 2 notes"; the form shows the history.
+    await page.click("#ev-quiz\\:b [data-addnote]");
+    await page.waitForSelector("#fuNotes:not([hidden])");
+    assert.match(await page.textContent("#fuNotes"), /Mum prefers WhatsApp/);
+    await page.fill("#fuNote", "Dad decides");
+    await page.click("#fuSave");
+    await page.waitForSelector("#ev-quiz\\:b [data-notestoggle]");
+    assert.equal(await page.textContent("#ev-quiz\\:b [data-notestoggle]"), "All 2 notes");
+    await page.click("#ev-quiz\\:b [data-notestoggle]");
+    await page.waitForFunction(() => document.querySelectorAll("#ev-quiz\\:b .notes .n").length === 2);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-notes.png") });
+    // A note written while logging a contact goes with it.
+    await page.click("#ev-quiz\\:b [data-done]");
+    await page.waitForSelector("#fuBg:not([hidden])");
+    await page.click('[data-outcome="Spoke to them"]');
+    await page.fill("#fuNote", "Wants spring, worried about cost");
+    await page.click("#fuSave");
+    await page.waitForSelector("#fuBg", { state: "hidden" });
+    const c2 = db.calls.filter((c) => c.path === "/api/lead-alerts/handled").pop();
+    assert.equal(c2.body.note, "Wants spring, worried about cost");
+    assert.equal(c2.body.next.note, "Wants spring, worried about cost", "and onto the HubSpot task");
+    await ctx.close();
+  } finally {
+    db.events = db.events.filter((e) => e.id !== "hs:news");
+    const b = db.events.find((e) => e.id === "quiz:b"); Object.assign(b, { handledAt: null, handledBy: "", handledHow: "" });
+    db.followUps = []; db.notes = {};
+  }
+});
+
+test("Report: coverage of the last 7 days lists what got no alert, and why", async () => {
+  const { ctx, page } = await phone();
+  await page.goto(`${ORIGIN}/lead-alerts/`);
+  await page.waitForSelector(".card");
+  await page.click("#reportBtn");
+  await page.waitForFunction(() => /2 actions got no alert/.test(document.querySelector("#report").textContent));
+  const txt = await page.textContent("#report");
+  assert.match(txt, /Coverage · last 7 days/);
+  assert.match(txt, /Don Long · Form: Contact form: PD \| Contact Us Form/);
+  assert.match(txt, /Sender has no Company Tag/);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-coverage.png"), fullPage: true });
   await ctx.close();
 });
 

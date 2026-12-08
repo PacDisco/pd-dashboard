@@ -77,6 +77,17 @@
   .chip.app_started { background: rgba(85,187,210,.16); color: var(--pd-teal); }
   .chip.quiz { background: rgba(176,140,255,.16); color: #c3a8ff; }
   .chip.new_lead { background: rgba(241,92,57,.16); color: #ff8a6b; }
+  .chip.reply, .chip.message, .chip.call { background: rgba(255,90,90,.18); color: #ff8f8f; }
+  .chip.form { background: rgba(255,170,80,.16); color: #ffbf7a; }
+  .chip.low { background: rgba(138,148,156,.16); color: #b9c1c7; }
+
+  /* notes */
+  .notes { margin: 8px 0 2px; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); font-size: 13px; }
+  .notes .n { margin: 0 0 6px; color: #d6dce0; white-space: pre-wrap; }
+  .notes .n:last-of-type { margin-bottom: 0; }
+  .notes .by { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
+  .notes .row { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+  .fu-notes { max-height: 150px; overflow: auto; margin-bottom: 8px; }
   .newdot { font-size: 11px; font-weight: 700; color: #fff; background: var(--red); padding: 2px 7px; border-radius: 999px; }
   .when { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
   .name { font-size: 17px; font-weight: 600; margin: 0 0 2px; word-break: break-word; }
@@ -293,13 +304,17 @@
       <div class="picks" id="fuActions"></div>
       <div class="picks" id="fuWhens" style="margin-top:8px"></div>
       <div class="fu-when"><input type="datetime-local" id="fuAt" step="900" aria-label="Next follow-up date and time" /></div>
-      <textarea class="fu-note" id="fuNote" placeholder="Note for next time (optional)" style="margin-top:8px"></textarea>
       <button class="linkish" id="fuNoNext">No next follow-up — close this lead</button>
     </div>
     <div class="fu-sec" id="fuCloseSec" hidden>
       <h3>Why no next follow-up?</h3>
       <div class="picks" id="fuReasons"></div>
       <button class="linkish" id="fuBackNext">Set a next follow-up instead</button>
+    </div>
+    <div class="fu-sec" id="fuNoteSec">
+      <h3>Note</h3>
+      <div class="notes fu-notes" id="fuNotes" hidden></div>
+      <textarea class="fu-note" id="fuNote" placeholder="What did you learn? Saved to their record and to HubSpot (optional)"></textarea>
     </div>
     <p class="err" id="fuErr" hidden></p>
     <div class="btns">
@@ -604,6 +619,8 @@
       else if (e.nextFollowUp) clock += `<div class="next">Next: <b>${esc(e.nextFollowUp.action)}</b> · ${esc(dayTime(e.nextFollowUp.dueAt))}</div>`;
       else if (e.closedReason) clock += `<div class="next closed">Closed: ${esc(e.closedReason)}</div>`;
       if (e.mergedInto) clock += `<div class="next closed">Same person: logged with their other alert</div>`;
+    } else if (e.tier === "low") {
+      clock = `<div class="clock">Low priority · no push · follow up when you can</div>`;
     } else if (left > 0) {
       const startsLater = Date.parse(e.clockStartAt || e.occurredAt) > now;
       clock = startsLater
@@ -620,9 +637,10 @@
       : e.handledAt
       ? `<button class="act undo" data-undo="${esc(e.id)}">Undo</button>`
       : `<button class="act primary" data-done="${esc(e.id)}">${ICON.check}<span>Contacted</span></button>`;
-    return `<article class="card ${isNew ? "is-new" : ""} ${(!e.handledAt && left <= 0) || e.needsFollowUp ? "overdue" : ""}" id="ev-${esc(e.id)}">
+    return `<article class="card ${isNew ? "is-new" : ""} ${(!e.handledAt && left <= 0 && e.tier !== "low") || e.needsFollowUp ? "overdue" : ""}" id="ev-${esc(e.id)}">
       <div class="row1">
         <span class="chip ${esc(e.type)}">${esc(e.label)}</span>
+        ${e.tier === "low" ? '<span class="chip low">Low priority</span>' : ""}
         ${isNew ? '<span class="newdot">NEW</span>' : ""}
         ${e.offHours && !e.handledAt ? '<span class="chip off">off-hours</span>' : ""}
         <span class="when" title="${esc(new Date(e.occurredAt).toLocaleString())}">${dayTime(e.occurredAt)} · ${ago(age)}</span>
@@ -631,7 +649,8 @@
       ${e.detail || e.source ? `<p class="detail">${esc([e.detail, e.source].filter(Boolean).join(" · "))}</p>` : ""}
       <p class="sub">${esc([e.email, e.phone].filter(Boolean).join(" · "))}</p>
       ${(e.also || []).length ? `<p class="also">Also: ${e.also.map((a) => `<b>${esc(a.label)}</b>${a.detail ? " · " + esc(a.detail) : ""} · ${esc(clockTime(a.occurredAt))}`).join("<br>")}</p>` : ""}
-      ${aiSlot(e.id, !e.handledAt || e.needsFollowUp)}
+      ${aiSlot(e.id, (!e.handledAt && e.tier !== "low") || e.needsFollowUp)}
+      ${notesBlock(e.id, e.notes)}
       ${clock}
       <div class="actions">
         <button class="act" data-copy="${esc(e.id)}" ${tel ? "" : 'aria-disabled="true"'}>${ICON.copy}<span>Copy number</span></button>
@@ -687,6 +706,22 @@
     document.querySelectorAll("[data-ai][data-auto]").forEach((el) => { if (!AI.has(el.dataset.ai)) loadOverview(el.dataset.ai); });
   }
 
+  // ── notes ────────────────────────────────────────────────────────────────
+  // The person's whole note history, on every card for them.
+  const openNotes = new Set();
+  function noteLine(n) {
+    const when = new Date(n.at).toLocaleDateString([], { month: "short", day: "numeric" });
+    return `<p class="n">${esc(n.body)}<span class="by">${esc(n.by || "")}${n.by ? " · " : ""}${esc(when)}${n.hubspotError ? " · not in HubSpot" : ""}</span></p>`;
+  }
+  function notesBlock(eventId, notes = [], key = eventId) {
+    if (!notes.length) return `<button class="ai-btn" style="border-color:var(--line);color:var(--muted)" data-addnote="${esc(eventId)}">＋ Add note</button>`;
+    const open = openNotes.has(key);
+    const shown = open ? notes : notes.slice(0, 1);
+    return `<div class="notes">${shown.map(noteLine).join("")}
+      <div class="row">${notes.length > 1 ? `<button class="linky" data-notestoggle="${esc(key)}">${open ? "Show less" : `All ${notes.length} notes`}</button>` : "<span></span>"}
+        <button class="mini" data-addnote="${esc(eventId)}">＋ Add note</button></div></div>`;
+  }
+
   // ── report ───────────────────────────────────────────────────────────────
   const R = { range: "all", data: null, busy: false };
   const RANGES = [["30", "30 days"], ["90", "90 days"], ["year", "This year"], ["all", "All time"]];
@@ -705,6 +740,14 @@
   }
   async function loadReport() {
     R.busy = true; paintReport();
+    // Coverage is slower (it asks HubSpot); it fills in when it arrives.
+    if (!R.cov || Date.now() - R.covAt > 5 * 60000) {
+      R.cov = null; R.covErr = null;
+      api("/api/lead-alerts/coverage", { days: 7 })
+        .then((c) => { R.cov = c; R.covAt = Date.now(); })
+        .catch((e) => { R.covErr = e.message; })
+        .finally(() => { if (S.view === "report") paintReport(); });
+    }
     try { R.data = await api("/api/lead-alerts/report", { from: rangeFrom(R.range) }); R.err = null; }
     catch (e) { R.err = e.message; }
     R.busy = false; paintReport();
@@ -748,7 +791,23 @@
       ${tbl([d.range.unit === "month" ? "Month" : "Week of", "People", "In 1 hr", "Applied"], d.trend.slice().reverse().map((r) => [
         new Date(r.label + "T12:00:00Z").toLocaleDateString([], d.range.unit === "month" ? { month: "short", year: "numeric" } : { month: "short", day: "numeric" }),
         `${r.people}<span class="rp-bar" style="width:${Math.round((r.people / maxP) * 60)}px"></span>`, pc(r.withinHourPct), pc(r.submittedPct)]))}
-      <div class="rp-actions"><button class="btn" id="rpCsv">Download CSV (one row per person)</button></div>`;
+      <div class="rp-actions"><button class="btn" id="rpCsv">Download CSV (one row per person)</button></div>
+      ${coverageHtml()}`;
+  }
+  function coverageHtml() {
+    const h = `<h3 class="rp-h">Coverage · last 7 days</h3>`;
+    if (R.covErr) return h + `<p class="rp-note">Couldn't check coverage: ${esc(R.covErr)}</p>`;
+    if (!R.cov) return h + `<p class="rp-note">Checking every action in HubSpot and our forms…</p>`;
+    const c = R.cov, t = c.totals;
+    const verdict = t.missed
+      ? `<b style="color:var(--red)">${t.missed} action${t.missed === 1 ? "" : "s"} got no alert.</b>`
+      : `<b style="color:var(--pd-green)">Every action got an alert.</b>`;
+    const missed = c.sources.flatMap((s) => s.missed.map((m) => ({ ...m, source: s.source }))).slice(0, 30);
+    return h + `<p class="rp-note">${verdict} ${t.actions} actions, ${t.alerted} alerted${t.pending ? `, ${t.pending} just now (next scan)` : ""}. Checks wider than the scan, so untagged contacts show up here.</p>
+      ${tbl(["Action", "Actions", "Alerted", "Missed"], c.sources.map((s) => [s.source, s.actions, s.alerted, s.missed.length ? `<b style="color:var(--red)">${s.missed.length}</b>` : "0"]))}
+      ${missed.length ? `<h3 class="rp-h">Missed</h3><div class="notes" id="rpMissed">${missed.map((m) => `<p class="n"><b>${esc(m.who)}</b> · ${esc(m.source)}${m.what ? ": " + esc(m.what) : ""}
+        <span class="by">${esc(new Date(m.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))} · ${esc(m.reason)}${m.hubspotUrl ? ` · <a href="${esc(m.hubspotUrl)}" target="_blank" rel="noopener" style="color:var(--pd-teal)">HubSpot</a>` : ""}</span></p>`).join("")}</div>` : ""}
+      ${c.errors?.length ? `<p class="rp-note">Couldn't check: ${esc(c.errors.join("; "))}</p>` : ""}`;
   }
   async function downloadCsv() {
     try {
@@ -801,6 +860,7 @@
       <p class="detail"><b>${esc(f.action)}</b>${f.detail ? " · " + esc(f.detail) : ""}</p>
       ${f.note ? `<p class="note">${esc(f.note)}</p>` : ""}
       ${aiSlot(f.eventId, false)}
+      ${notesBlock(f.eventId, f.notes, "fu-" + f.id)}
       <p class="sub">${esc([f.email, f.phone].filter(Boolean).join(" · "))}</p>
       ${clock}
       ${f.hubspotError ? `<div class="next closed">Not in HubSpot tasks: ${esc(f.hubspotError)}</div>` : ""}
@@ -839,11 +899,14 @@
     const pb = d.playbook || { outcomes: [], actions: [], closeReasons: [] };
     const item = mode === "done" ? (d.followUps || []).find((f) => f.id === id) : d.events.find((e) => e.id === id);
     if (!item) return;
+    const notes = item.notes || [];
+    $("fuNotes").hidden = !notes.length;
+    $("fuNotes").innerHTML = notes.slice(0, 6).map(noteLine).join("");
     Object.assign(FU, { mode, id, item, outcome: "", close: "", action: "" });
     const s = item.suggest;
-    $("fuTitle").textContent = mode === "set" ? "Set the next follow-up" : "What happened?";
+    $("fuTitle").textContent = mode === "note" ? "Add a note" : mode === "set" ? "Set the next follow-up" : "What happened?";
     $("fuLead").textContent = [item.name || item.email, mode === "done" ? `Follow-up: ${item.action}` : item.label, item.detail].filter(Boolean).join(" · ");
-    $("fuOutcomeSec").hidden = mode === "set";
+    $("fuOutcomeSec").hidden = mode === "set" || mode === "note";
     picks($("fuOutcomes"), pb.outcomes, "", "outcome");
     // Playbook suggestion
     const sugAction = s && pb.actions.includes(s.action) ? s.action : "";
@@ -866,6 +929,7 @@
     picks($("fuReasons"), pb.closeReasons, "", "reason");
     // At the end of the track, start on "close".
     showClose(!!(s && s.action === "Close") || !s);
+    if (mode === "note") { $("fuNextSec").hidden = true; $("fuCloseSec").hidden = true; }
     $("fuErr").hidden = true;
     $("fuSave").disabled = false;
     $("fuBg").hidden = false;
@@ -890,6 +954,17 @@
   $("fuBg").addEventListener("click", (ev) => { if (ev.target === $("fuBg")) $("fuBg").hidden = true; });
   $("fuSave").onclick = async () => {
     const err = (m) => { $("fuErr").textContent = m; $("fuErr").hidden = false; };
+    const noteText = $("fuNote").value.trim();
+    if (FU.mode === "note") {
+      if (!noteText) return err("Write a note first.");
+      $("fuSave").disabled = true;
+      try {
+        await api("/api/lead-alerts/note", { eventId: FU.id, body: noteText });
+        $("fuBg").hidden = true; toast("Note saved");
+        await refresh({ quiet: true });
+      } catch (e) { err(e.message); } finally { $("fuSave").disabled = false; }
+      return;
+    }
     if (FU.mode !== "set" && !FU.outcome) return err("Choose what happened.");
     const closing = !$("fuCloseSec").hidden;
     let body;
@@ -900,8 +975,9 @@
       const at = new Date($("fuAt").value);
       if (!$("fuAt").value || isNaN(at)) return err("Pick a date and time for the next follow-up.");
       if (at.getTime() < Date.now() - 5 * 60000) return err("That time has already passed.");
-      body = { next: { at: at.toISOString(), action: FU.action, note: $("fuNote").value.trim() } };
+      body = { next: { at: at.toISOString(), action: FU.action, note: noteText } };
     }
+    if (noteText) body.note = noteText;
     if (FU.mode !== "set") body.outcome = FU.outcome;
     const path = FU.mode === "contact" ? "/api/lead-alerts/handled" : FU.mode === "done" ? "/api/lead-alerts/followup-done" : "/api/lead-alerts/followup";
     if (FU.mode === "done") body.id = FU.id; else if (FU.mode === "contact") body.id = FU.id; else body.eventId = FU.id;
@@ -1036,6 +1112,10 @@
 
   // ── events ───────────────────────────────────────────────────────────────
   $("list").addEventListener("click", (ev) => {
+    const addN = ev.target.closest("[data-addnote]");
+    const togN = ev.target.closest("[data-notestoggle]");
+    if (addN) return openFollowUp("note", addN.dataset.addnote);
+    if (togN) { const k = togN.dataset.notestoggle; openNotes.has(k) ? openNotes.delete(k) : openNotes.add(k); return render(); }
     const aiL = ev.target.closest("[data-aiload]");
     const aiR = ev.target.closest("[data-airefresh]");
     const ct = ev.target.closest("[data-copytext]");

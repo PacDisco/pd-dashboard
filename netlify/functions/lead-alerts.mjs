@@ -10,6 +10,8 @@
 //   POST /api/lead-alerts/followup      { eventId, next | close }  set the next follow-up for a lead
 //                                       that has none (e.g. HubSpot closed it from a logged call)
 //   POST /api/lead-alerts/followup-done { id, outcome, next | close }  a follow-up is done → set the next
+//   POST /api/lead-alerts/note          { eventId, body }  a note on the person (also saved to HubSpot)
+//   POST /api/lead-alerts/coverage      { days? }  every HubSpot/our action vs. the alerts raised (default 7 days)
 //   POST /api/lead-alerts/report        { from?, to?, format? }  efficacy report (all time when no from);
 //                                       format "csv" → { csv } one row per person
 //   POST /api/lead-alerts/overview      { id, refresh? }  AI overview of the person behind an alert
@@ -26,9 +28,9 @@ import { verifiedUser, actorName } from "./_shared/identity.mjs";
 import {
   accessChecker, feedFor, markSeen, setHandled, saveSubscription, removeSubscription,
   subscriptionsFor, testPush, savePrefs, runScan, vapidPublicKey, FOLLOW_UP_MIN, REMIND_AFTER_MIN,
-  logContact, setFollowUp, completeFollowUp,
+  logContact, setFollowUp, completeFollowUp, noteFor,
 } from "./_shared/lead-alerts.mjs";
-import { buildReport, reportCsv, overviewFor } from "./_shared/lead-alerts-insights.mjs";
+import { buildReport, reportCsv, overviewFor, buildCoverage } from "./_shared/lead-alerts-insights.mjs";
 
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -80,14 +82,14 @@ export default async (req) => {
           return json({ ok: true, event });
         }
         // Every contact sets the next follow-up or says why there isn't one.
-        const r = await logContact(id, { outcome: body.outcome, next: body.next, close: body.close }, who(user));
+        const r = await logContact(id, { outcome: body.outcome, next: body.next, close: body.close, note: body.note }, who(user));
         return json({ ok: true, ...r });
       }
 
       case "followup": {
         const id = String(body.eventId || "");
         if (!id) return json({ error: "eventId required" }, 400);
-        return json({ ok: true, ...(await setFollowUp(id, { next: body.next, close: body.close }, who(user))) });
+        return json({ ok: true, ...(await setFollowUp(id, { next: body.next, close: body.close, note: body.note }, who(user))) });
       }
 
       case "report": {
@@ -95,6 +97,11 @@ export default async (req) => {
         if (body.format === "csv") return json({ ok: true, csv: reportCsv(r.rows), count: r.rows.length });
         const { rows, ...rest } = r;
         return json({ ok: true, ...rest, recent: rows.slice(0, 25) });
+      }
+
+      case "coverage": {
+        const days = Math.min(31, Math.max(1, Number(body.days) || 7));
+        return json({ ok: true, ...(await buildCoverage({ days })) });
       }
 
       case "overview": {
@@ -106,7 +113,13 @@ export default async (req) => {
       case "followup-done": {
         const id = String(body.id || "");
         if (!id) return json({ error: "id required" }, 400);
-        return json({ ok: true, ...(await completeFollowUp(id, { outcome: body.outcome, next: body.next, close: body.close }, who(user))) });
+        return json({ ok: true, ...(await completeFollowUp(id, { outcome: body.outcome, next: body.next, close: body.close, note: body.note }, who(user))) });
+      }
+
+      case "note": {
+        const id = String(body.eventId || "");
+        if (!id) return json({ error: "eventId required" }, 400);
+        return json({ ok: true, note: await noteFor(id, body.body, who(user)) });
       }
 
       case "subscribe":

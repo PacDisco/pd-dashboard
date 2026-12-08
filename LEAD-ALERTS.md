@@ -36,6 +36,77 @@ shows a red count of what's new since the advisor last opened it.
   (`LEAD_ALERTS_REMIND_MIN`, `0` turns it off).
 - Header stats: open, overdue, median response time and % inside the hour (7 days).
 
+## Every action, not just "New lead"
+
+Alerts don't depend on a workflow setting Lead Status. The scan also reads
+straight from HubSpot (Pacific Discovery contacts only):
+
+| Alert | From | Tier |
+|---|---|---|
+| **Form submitted** | The contact's latest form (`recent_conversion_date`/`_event_name`): Contact Us, booklet, guide, popups, Facebook lead ads, newsletter, meeting links | by form, below |
+| **Replied to our email** | `hs_sales_email_last_replied`, `hs_email_last_reply_date` | hot |
+| **New message** | HubSpot inbox threads (WhatsApp, Instagram, chat, Messenger, email) whose latest message is from them | hot |
+| **Missed call** | Inbound calls Aircall logged as no answer, busy or voicemail, on our lines | hot |
+
+**Tiers.** *Hot* and *warm* push straight away. *Low* is listed in the app
+(labelled "Low priority", never overdue) but not pushed, reminded or put in
+the digest. Contact Us is hot. Newsletter sign-ups and meeting links are low
+by default (`LEAD_ALERTS_QUIET_FORMS`, comma-separated, default
+`newsletter,meetings link`; a contact form is never quiet). Quiz and
+application forms are skipped here because they already alert from our own
+tables.
+
+**No double alerts.** A workflow's "New lead" ping within 3 hours of any of
+these for the same email isn't stored. Several alerts for one person show
+as one card, and a scan's summary push counts people, not alerts.
+
+**Closing.**
+- Replies, calls and forms close when HubSpot shows a contact logged more
+  than a minute after the alert. The minute stops the missed call or reply
+  itself from closing it.
+- Messages close only when the inbox thread has a reply from us after
+  theirs, because their own message also moves "last contacted".
+
+**Go-live.** These sources start from the moment the new code first runs
+(`actions_since` in `lead_alert_state`), so deploying doesn't fire a
+day's worth of old forms and messages.
+
+**Settings and scopes.**
+- `LEAD_ALERTS_INBOX_IDS`: inbox ids whose every thread counts, even from
+  contacts without the Company Tag (e.g. the WhatsApp inbox).
+- `LEAD_ALERTS_CALL_LINES`: words in Aircall call titles that mark our lines,
+  default `Pacific Discovery`.
+- HubSpot private app needs: `conversations.read` (inbox) and read access to
+  calls, on top of contacts.
+
+## Coverage check
+
+In the report, **Coverage · last 7 days** lists every action a lead took and
+whether it got an alert. It looks wider than the scan on purpose:
+- Pacific Discovery forms on contacts **missing the Company Tag**.
+- Inbox messages from senders with **no Company Tag**.
+- Quiz and application rows straight from our tables.
+
+Each miss shows who, what, when and **why** (e.g. "Contact isn't tagged
+Pacific Discovery"). Actions from the last 10 minutes show as "just now",
+since the scan hasn't run yet. Nothing from before a source went live
+counts. API: `POST /api/lead-alerts/coverage { days }`.
+
+## Notes
+
+Notes belong to the **person**, not one alert, and are kept for good:
+- Every card for that person shows the newest note, with **All n notes**.
+  Follow-up cards and the Contacted form show the history too.
+- **＋ Add note** on any card. The Contacted / Done / Set follow-up form has
+  a note field. When a follow-up is set, its note also goes into the HubSpot
+  task.
+- Each note is also saved to the HubSpot contact as a note ("— Megan via Lead
+  Alerts"), so it lives in the CRM.
+- Notes written on follow-ups before this existed are included.
+- The **AI overview** gets every note (ours, plus HubSpot notes from anyone).
+  It's told notes matter most, and a new note means the overview is
+  rewritten. Our own notes copied to HubSpot aren't sent twice.
+
 ## Report (all time)
 
 The chart button in the header opens the report. It counts **people**, not
@@ -220,12 +291,12 @@ Use **Send a test notification** at the bottom of the app to confirm.
   (netlify.toml) and from `_redirects` Role= rules (build-manifest
   `PUBLIC_SHELL_SLUGS`) so the installed app always loads; it signs in with
   Netlify Identity and sends a Bearer token.
-- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|followup|followup-done|report|overview|subscribe|unsubscribe|prefs|test|scan]`;
+- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|followup|followup-done|note|report|coverage|overview|subscribe|unsubscribe|prefs|test|scan]`;
   every call verifies the Identity token and Lead Alerts access.
 - `netlify/functions/lead-alerts-scan.mjs` — scheduled `*/2 * * * *`.
 - `netlify/functions/_shared/lead-alerts.mjs` — sources, de-dupe, push, hours/digest, follow-ups (playbook
   tracks, HubSpot tasks, due pushes, task sync), storage.
-- `netlify/functions/_shared/lead-alerts-insights.mjs` — the all-time report + CSV, and the AI overview.
+- `netlify/functions/_shared/lead-alerts-insights.mjs` — the all-time report + CSV, the coverage check, and the AI overview.
 - `netlify/functions/_shared/lead-alerts-hours.mjs` — the available-hours rules (pure).
 - Pushes are re-checked against dashboard access at send time; a person who
   loses access has their phones removed. Dead subscriptions (404/410) are removed.

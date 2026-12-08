@@ -43,7 +43,8 @@ const one = async (t, p) => (await sql.query(t, p))[0];
 
 // ── fakes ───────────────────────────────────────────────────────────────────
 const hub = { leads: [], contacts: {}, activity: {}, tasks: {}, nextTask: 5000, failTasks: false,
-  profile: {}, deals: {}, activityLog: {}, blocked: new Set() };   // leads: [{id, email, first, last, newAt}]
+  profile: {}, deals: {}, activityLog: {}, blocked: new Set(),
+  people: {}, threads: [], calls: [], callContact: {}, notes: [] };   // leads: [{id, email, first, last, newAt}]
 const pushes = [];
 let pushFail = {};                                       // endpoint → statusCode
 const fetchImpl = async (url, init) => {
@@ -85,6 +86,40 @@ const fetchImpl = async (url, init) => {
     if (init.method === "DELETE") { delete hub.tasks[tm[1]]; return { ok: true, status: 204, json: async () => null, text: async () => "" }; }
     Object.assign(hub.tasks[tm[1]], body.properties);
     return ok({ id: tm[1] });
+  }
+  // ── every-action sources ──
+  if (url.endsWith("/contacts/search") && body.filterGroups.some((g) => g.filters.some((x) => /recent_conversion_date|last_repl|reply_date/.test(x.propertyName)))) {
+    const hits = Object.entries(hub.people).filter(([, p]) => body.filterGroups.some((g) => g.filters.every((x) => {
+      if (x.propertyName === "company_tag") return p.company_tag === x.value;
+      const v = Date.parse(p[x.propertyName] || "");
+      return Number.isFinite(v) && v >= Number(x.value);
+    })));
+    return ok({ results: hits.map(([id]) => ({ id })) });
+  }
+  if (url.endsWith("/crm/v3/objects/contacts/batch/read") && body.properties?.includes("recent_conversion_date")) {
+    return ok({ results: body.inputs.filter((i) => hub.people[i.id]).map((i) => ({ id: i.id, properties: hub.people[i.id] })) });
+  }
+  if (url.includes("/conversations/v3/conversations/channels")) return ok({ results: [{ id: "1007", name: "WhatsApp" }] });
+  if (url.includes("/conversations/v3/conversations/threads/")) {
+    const id = url.split("/threads/")[1].split("?")[0];
+    return ok(hub.threads.find((t) => String(t.id) === id) || {});
+  }
+  if (url.includes("/conversations/v3/conversations/threads")) {
+    const after = Date.parse(new URL(url).searchParams.get("latestMessageTimestampAfter"));
+    return ok({ results: hub.threads.filter((t) => Date.parse(t.latestMessageTimestamp) >= after) });
+  }
+  if (url.endsWith("/crm/v3/objects/calls/search")) {
+    const since = Number(body.filterGroups[0].filters.find((x) => x.propertyName === "hs_timestamp").value);
+    const disp = body.filterGroups[0].filters.find((x) => x.propertyName === "hs_call_disposition").values;
+    return ok({ results: hub.calls.filter((c) => c.properties.hs_call_direction === "INBOUND" && Date.parse(c.properties.hs_timestamp) >= since && disp.includes(c.properties.hs_call_disposition)) });
+  }
+  if (url.endsWith("/crm/v4/associations/calls/contacts/batch/read")) {
+    return ok({ results: body.inputs.map((i) => ({ from: { id: i.id }, to: hub.callContact[i.id] ? [{ toObjectId: hub.callContact[i.id] }] : [] })) });
+  }
+  if (url.endsWith("/crm/v3/objects/notes")) {
+    const id = String(9000 + hub.notes.length);
+    hub.notes.push({ id, body: body.properties.hs_note_body, contact: body.associations[0].to.id, assocType: body.associations[0].types[0].associationTypeId });
+    return ok({ id });
   }
   if (url.endsWith("/contacts/search")) {
     const f = body.filterGroups[0].filters;
@@ -603,6 +638,169 @@ test("AI overview is written by the scan for new leads, once per person", async 
   const row = await one(`SELECT overview FROM lead_alert_overviews WHERE person_key = 'e:pw@x.com'`);
   assert.deepEqual(row.overview.watch, ["No phone number"]);
   IA._setAiForTests(null);
+});
+
+// ── every action ────────────────────────────────────────────────────────────
+const minsAgo = (m) => new Date(Date.now() - m * 60_000).toISOString();
+
+test("every action alerts: forms (tiered), email replies, inbox messages, missed calls; quiet ones aren't pushed", async () => {
+  const t0 = Date.now();
+  // The new sources go live now: nothing before this alerts.
+  await LA.runScan({ log: quiet });
+  hub.people["910"] = { email: "don@x.com", firstname: "Don", lastname: "Long", phone: "+1 555 0910", company_tag: "Pacific Discovery",
+    recent_conversion_event_name: "Contact Us - Get in Touch | Pacific Discovery: PD | Contact Us Form", recent_conversion_date: new Date(t0 + 1000).toISOString() };
+  hub.people["911"] = { email: "news@x.com", firstname: "Nell", company_tag: "Pacific Discovery",
+    recent_conversion_event_name: "Gap Year & Study Abroad Programs | Pacific Discovery: Footer newsletter sign-up", recent_conversion_date: new Date(t0 + 1000).toISOString() };
+  hub.people["912"] = { email: "quizzer@x.com", company_tag: "Pacific Discovery",
+    recent_conversion_event_name: "Gap Year Quiz — Pacific Discovery: Gap year quiz (apply.pacificdiscovery.org/quiz)", recent_conversion_date: new Date(t0 + 1000).toISOString() };
+  hub.people["913"] = { email: "rita@x.com", firstname: "Rita", company_tag: "Pacific Discovery", hs_sales_email_last_replied: new Date(t0 + 1000).toISOString() };
+  hub.people["914"] = { email: "pe@x.com", company_tag: "Pure Exploration",
+    recent_conversion_event_name: "Pure Exploration: Contact form", recent_conversion_date: new Date(t0 + 1000).toISOString() };
+  hub.people["915"] = { email: "wa@x.com", firstname: "Wanda", company_tag: "Pacific Discovery" };
+  hub.people["916"] = { email: "who@x.com", firstname: "Untagged" };
+  hub.leads.push({ id: "910", email: "don@x.com", first: "Don", last: "Long", newAt: t0 + 2000 });   // a workflow's New lead ping too
+  const at = (ms) => new Date(t0 + ms).toISOString();
+  hub.threads.push(
+    { id: 71, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500), latestMessageSentTimestamp: at(-60_000) },
+    { id: 72, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", latestMessageTimestamp: at(1600), latestMessageReceivedTimestamp: at(1000), latestMessageSentTimestamp: at(1600) },  // we already replied
+    { id: 73, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", spam: true, latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500) },
+    { id: 74, associatedContactId: 916, inboxId: 1, originalChannelId: "1007", latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500) });
+  hub.calls.push(
+    { id: "81", properties: { hs_call_direction: "INBOUND", hs_timestamp: at(1200), hs_call_disposition: "73a0d17f-1163-4015-bdd5-ec830791da20",
+      hs_call_title: "Missed call on Pacific Discovery Admissions | US Toll Free (Call & SMS) - Call back +1 555 0909 Call ID: 1" } },
+    { id: "82", properties: { hs_call_direction: "INBOUND", hs_timestamp: at(1200), hs_call_disposition: "b2cf5968-551e-4856-9783-52b3da59a7d0",
+      hs_call_title: "Voicemail on Pacific Discovery Admissions | US Toll Free", hs_call_from_number: "+1 555 0913" } },
+    { id: "83", properties: { hs_call_direction: "INBOUND", hs_timestamp: at(1200), hs_call_disposition: "73a0d17f-1163-4015-bdd5-ec830791da20", hs_call_title: "Missed call on Pure Exploration line" } },
+    { id: "84", properties: { hs_call_direction: "INBOUND", hs_timestamp: at(1200), hs_call_disposition: "f240bbac-87c9-4f6e-bf70-924b57d47db7", hs_call_title: "Inbound answered call on Pacific Discovery Admissions" } });
+  hub.callContact["82"] = "913";
+  pushes.length = 0;
+  const r = await LA.runScan({ log: quiet, now: t0 + 5000 });
+  assert.deepEqual(r.errors, []);
+  const ids = r.newIds.slice().sort();
+  assert.deepEqual(ids, [`call:81`, `call:82`, `form:910:${t0 + 1000}`, `form:911:${t0 + 1000}`, `msg:71:${t0 + 1500}`, `reply:913:${t0 + 1000}`].sort());
+  assert.ok(r.suppressed >= 1);
+  assert.equal((await sql.query(`SELECT 1 FROM lead_alert_events WHERE id LIKE 'hs:910:%'`)).length, 0,
+    "the workflow's New lead ping for Don is covered by his Contact Us alert");
+  assert.equal(r.quiet, 1, "the newsletter sign-up is listed, not pushed");
+  // Five at once → one summary (more than 3 in a pass), by person; the newsletter isn't in it.
+  const mine = pushes.filter((p) => p.to.endsWith("phone"));
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].title, "4 new leads to follow up", "Rita's reply + voicemail count once");
+  for (const want of ["Don Long", "Rita", "Wanda", "Unknown caller"]) assert.ok(mine[0].body.includes(want), `summary names ${want}: ${mine[0].body}`);
+  assert.ok(!mine[0].body.includes("Nell"));
+  // One on its own gets its own notification with the type in the title.
+  hub.people["918"] = { email: "solo@x.com", firstname: "Solo", company_tag: "Pacific Discovery", hs_sales_email_last_replied: new Date(t0 + 6000).toISOString() };
+  pushes.length = 0;
+  await LA.runScan({ log: quiet, now: t0 + 8000 });
+  assert.equal(pushes.find((p) => p.to.endsWith("phone")).title, "Replied to our email: Solo");
+  const ev = (id) => one(`SELECT * FROM lead_alert_events WHERE id = $1`, [id]);
+  assert.equal((await ev(`form:910:${t0 + 1000}`)).detail, "Contact form · PD | Contact Us Form");
+  assert.equal((await ev(`form:910:${t0 + 1000}`)).tier, "hot");
+  assert.equal((await ev(`form:911:${t0 + 1000}`)).tier, "low");
+  assert.equal((await ev("call:81")).phone, "+1 555 0909");
+  assert.equal((await ev("call:81")).detail, "Missed call · Pacific Discovery Admissions | US Toll Free (Call & SMS)");
+  assert.equal((await ev("call:82")).detail, "Voicemail · Pacific Discovery Admissions | US Toll Free");
+  assert.equal((await ev(`msg:71:${t0 + 1500}`)).detail, "WhatsApp message");
+  // Low priority: in the feed, never overdue.
+  const feed = await LA.feedFor("advisor@pd.org", t0 + 3 * 3600_000);
+  const nell = feed.events.find((e) => e.id === `form:911:${t0 + 1000}`);
+  assert.equal(nell.tier, "low");
+  // No second alert for the same actions.
+  const again = await LA.runScan({ log: quiet, now: t0 + 9500 });
+  assert.equal(again.newIds.length, 0);
+});
+
+test("each new type closes the right way: not by its own call/message moving 'last contacted'", async () => {
+  const reply = await one(`SELECT * FROM lead_alert_events WHERE id LIKE 'reply:913:%'`);
+  const t = Date.parse(reply.occurred_at.toISOString());
+  hub.activity["913"] = { notes_last_contacted: new Date(t).toISOString(), hs_lead_status: "Admissions", changedAt: "2026-01-01T00:00:00Z" };
+  await LA.runScan({ log: quiet });
+  assert.equal((await one(`SELECT handled_at FROM lead_alert_events WHERE id = $1`, [reply.id])).handled_at, null, "the reply itself doesn't close it");
+  hub.activity["913"].notes_last_contacted = new Date(t + 10 * 60_000).toISOString();   // we emailed back
+  await LA.runScan({ log: quiet });
+  assert.equal((await one(`SELECT handled_by FROM lead_alert_events WHERE id = $1`, [reply.id])).handled_by, "HubSpot");
+
+  // A message: their own message moves "last contacted"; only our reply in the thread closes it.
+  const msg = await one(`SELECT * FROM lead_alert_events WHERE id LIKE 'msg:71:%'`);
+  hub.activity["915"] = { notes_last_contacted: new Date(Date.parse(msg.occurred_at.toISOString()) + 5 * 60_000).toISOString(), hs_lead_status: "Admissions", changedAt: "2026-01-01T00:00:00Z" };
+  await LA.runScan({ log: quiet });
+  assert.equal((await one(`SELECT handled_at FROM lead_alert_events WHERE id = $1`, [msg.id])).handled_at, null);
+  hub.threads.find((x) => x.id === 71).latestMessageSentTimestamp = new Date(Date.parse(msg.occurred_at.toISOString()) + 7 * 60_000).toISOString();
+  const r = await LA.runScan({ log: quiet });
+  const m = await one(`SELECT handled_by, handled_how FROM lead_alert_events WHERE id = $1`, [msg.id]);
+  assert.deepEqual([m.handled_by, m.handled_how], ["HubSpot", "Replied in the HubSpot inbox"]);
+  assert.ok(r.autoClosed >= 1);
+});
+
+test("notes: belong to the person, show on every card, go to HubSpot, carry old follow-up notes, and feed the AI overview", async () => {
+  const dana = await sql.query(`SELECT * FROM lead_alert_events WHERE lower(email) = 'dacloo2@comcast.net' ORDER BY occurred_at`);
+  await assert.rejects(LA.noteFor(dana[1].id, "   ", megan), /Write a note first/);
+  const n = await LA.noteFor(dana[1].id, "Mum prefers WhatsApp, not calls", megan);
+  assert.equal(n.inHubSpot, true);
+  const hn = hub.notes.at(-1);
+  assert.equal(hn.contact, "905");
+  assert.equal(hn.assocType, 202);
+  assert.match(hn.body, /Mum prefers WhatsApp, not calls\n\n— Megan via Lead Alerts$/);
+  // Closing with a note keeps it too.
+  const pat = await one(`SELECT id FROM lead_alert_events WHERE email = 'pw@x.com' ORDER BY occurred_at LIMIT 1`);
+  await LA.logContact(pat.id, { outcome: "Spoke to them", close: "Not interested", note: "Doing a gap year in Europe instead" }, megan);
+
+  const feed = await LA.feedFor("advisor@pd.org");
+  for (const e of feed.events.filter((x) => x.personKey === "e:dacloo2@comcast.net")) {
+    assert.equal(e.notes[0].body, "Mum prefers WhatsApp, not calls", "every card for Dana shows it");
+  }
+  assert.equal(feed.events.find((e) => e.email === "pw@x.com").notes[0].body, "Doing a gap year in Europe instead");
+  const jane = feed.events.find((e) => e.email === "jane@x.com" && e.type === "app_submitted");
+  assert.ok(jane.notes.some((x) => x.body === "Mum is Amy"), "the note written with a follow-up yesterday is in the history");
+
+  // The overview reads notes, and a new note means it's rewritten.
+  const calls = [];
+  IA._setAiForTests(async (params) => { calls.push(params); return { content: [{ type: "text", text: '{"headline":"Dana: quiz + lead ad.","points":[],"watch":[],"opener":"Hi"}' }] }; });
+  await IA.overviewFor(dana[1].id);
+  const ctx = JSON.parse(calls[0].messages[0].content.replace(/^Lead data \(JSON\):\n/, ""));
+  assert.deepEqual(ctx.adminNotes.map((x) => x.note), ["Mum prefers WhatsApp, not calls"]);
+  assert.match(calls[0].system, /Notes from admissions and HubSpot notes matter most/);
+  await IA.overviewFor(dana[1].id);
+  assert.equal(calls.length, 1, "cached");
+  await new Promise((res) => setTimeout(res, 20));
+  await LA.noteFor(dana[0].id, "Dad is the decision maker", megan);
+  await IA.overviewFor(dana[1].id);
+  assert.equal(calls.length, 2, "a new note → rewritten");
+  const ctx2 = JSON.parse(calls[1].messages[0].content.replace(/^Lead data \(JSON\):\n/, ""));
+  assert.deepEqual(ctx2.adminNotes.map((x) => x.note), ["Mum prefers WhatsApp, not calls", "Dad is the decision maker"], "oldest first");
+  // Our own notes copied to HubSpot aren't sent twice.
+  hub.activityLog["905"] = { notes: [{ id: 7101, props: { hs_timestamp: new Date().toISOString(), hs_note_body: "Dad is the decision maker\n\n— Megan via Lead Alerts" } },
+                                     { id: 7102, props: { hs_timestamp: new Date().toISOString(), hs_note_body: "Called from the fair list" } }] };
+  hub.profile["905"] = {};
+  await IA.overviewFor(dana[1].id, { refresh: true });
+  const ctx3 = JSON.parse(calls[2].messages[0].content.replace(/^Lead data \(JSON\):\n/, ""));
+  const hsNotes = ctx3.hubspot.recentActivity.filter((a) => a.kind === "HubSpot note").map((a) => a.text);
+  assert.deepEqual(hsNotes, ["Called from the fair list"]);
+  IA._setAiForTests(null);
+});
+
+test("coverage: every action checked; untagged Pacific Discovery forms and inbox senders flagged; a missing alert shows", async () => {
+  const later = Date.now() + 20 * 60_000;     // past the "just now" window
+  hub.people["917"] = { email: "nobody@x.com", firstname: "Tag", lastname: "Less",
+    recent_conversion_event_name: "Request Program Booklet | Pacific Discovery: PD Website Program Booklet Form", recent_conversion_date: new Date().toISOString() };
+  await sql.query(`DELETE FROM lead_alert_events WHERE id LIKE 'form:910:%'`);   // pretend Don's alert never happened
+  const c = await IA.buildCoverage({ days: 7, now: later });
+  assert.deepEqual(c.errors, []);
+  const src = (name) => c.sources.find((s) => s.source === name);
+  assert.equal(src("Form: Contact form").missed.length, 1);
+  assert.equal(src("Form: Contact form").missed[0].reason, "No alert raised");
+  const booklet = src("Form: Booklet request").missed.find((m) => m.who === "Tag Less");
+  assert.match(booklet.reason, /isn't tagged Pacific Discovery/);
+  assert.equal(src("Form: Newsletter sign-up").missed.length, 0, "quiet ones still count as alerted");
+  assert.equal(src("Email reply").missed.length, 0);
+  assert.equal(src("Missed call").actions, 2);
+  assert.equal(src("Missed call").missed.length, 0);
+  const inbox = src("Inbox message");
+  assert.ok(inbox.missed.some((m) => /no Company Tag/.test(m.reason)), "untagged WhatsApp sender flagged");
+  assert.ok(!c.sources.some((s) => /Pure Exploration/.test(JSON.stringify(s.missed))), "other brands ignored");
+  assert.equal(src("Quiz").missed.length, 0, "quiz rows from before go-live don't count");
+  assert.ok(c.totals.missed >= 3);
+  assert.equal(c.totals.actions, c.sources.reduce((n, s) => n + s.actions, 0));
 });
 
 let failed = 0;

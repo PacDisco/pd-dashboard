@@ -43,12 +43,40 @@ import { canAccess, normalizeGrants } from "../../edge-functions/lib/dashboard-a
 import { isAvailable, nextAvailableAt, nextChangeAt, normalizeSchedule, validTz } from "./lead-alerts-hours.mjs";
 
 export const SLUG = "lead-alerts";
+// rank: which alert leads a person's card (lower = more important).
 export const TYPES = {
   app_submitted: { label: "Application submitted", short: "Application", rank: 0, digest: ["application", "applications"] },
-  app_started:   { label: "Application started",   short: "Started app", rank: 1, digest: ["started application", "started applications"] },
-  quiz:          { label: "Quiz completed",        short: "Quiz",        rank: 2, digest: ["quiz", "quizzes"] },
-  new_lead:      { label: "New lead",              short: "New lead",    rank: 3, digest: ["new lead", "new leads"] },
+  reply:         { label: "Replied to our email",  short: "Reply",       rank: 1, digest: ["reply", "replies"] },
+  message:       { label: "New message",           short: "Message",     rank: 1, digest: ["message", "messages"] },
+  call:          { label: "Missed call",           short: "Missed call", rank: 1, digest: ["missed call", "missed calls"] },
+  app_started:   { label: "Application started",   short: "Started app", rank: 2, digest: ["started application", "started applications"] },
+  quiz:          { label: "Quiz completed",        short: "Quiz",        rank: 3, digest: ["quiz", "quizzes"] },
+  form:          { label: "Form submitted",        short: "Form",        rank: 4, digest: ["form", "forms"] },
+  new_lead:      { label: "New lead",              short: "New lead",    rank: 5, digest: ["new lead", "new leads"] },
 };
+
+// ── what each HubSpot form means ────────────────────────────────────────────
+// tier: hot = push now, someone is waiting on us · warm = push now, playbook
+// lead · low = listed in the app, no push (FYI). skip = already alerted from
+// our own database (quiz, application).
+const QUIET_FORMS = () => (process.env.LEAD_ALERTS_QUIET_FORMS || "newsletter,meetings link")
+  .split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+export function formTier(eventName) {
+  const n = clean(eventName).toLowerCase();
+  if (!n) return { tier: "warm", label: "Form" };
+  if (/apply\.pacificdiscovery\.org|gap year quiz|application step/.test(n)) return { skip: true };
+  let r;
+  if (/contact us|get in touch/.test(n)) r = { tier: "hot", label: "Contact form" };
+  else if (/meetings link/.test(n)) r = { tier: "warm", label: "Meeting booked" };
+  else if (/newsletter/.test(n)) r = { tier: "warm", label: "Newsletter sign-up" };
+  else if (/lead ads?\b/.test(n)) r = { tier: "warm", label: "Lead ad" };
+  else if (/booklet/.test(n)) r = { tier: "warm", label: "Booklet request" };
+  else if (/guide/.test(n)) r = { tier: "warm", label: "Guide request" };
+  else if (/refer/.test(n)) r = { tier: "warm", label: "Referral" };
+  else r = { tier: "warm", label: "Form" };
+  if (r.tier !== "hot" && QUIET_FORMS().some((q) => n.includes(q))) r.tier = "low";
+  return r;
+}
 
 // ── follow-ups (the admissions playbook) ────────────────────────────────────
 // Every contact ends by setting the next follow-up, or by saying why there
@@ -78,7 +106,7 @@ export const TRACKS = {
     { day: 12, action: "Text", note: "Keep it open?" }, { day: 14, action: "Close", note: "Keep open with a date, or withdraw with a reason" },
   ] },
 };
-export const TRACK_FOR = { new_lead: "A", quiz: "A", app_started: "B", app_submitted: "C" };
+export const TRACK_FOR = { new_lead: "A", quiz: "A", form: "A", reply: "A", message: "A", call: "A", app_started: "B", app_submitted: "C" };
 
 /**
  * The playbook's next step for an alert of `type` that came in at
@@ -215,6 +243,7 @@ export const SCHEMA_SQL = [
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_reason TEXT`,
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ`,
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS merged_into TEXT`,
+  `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS tier TEXT`,
   `CREATE TABLE IF NOT EXISTS lead_alert_followups (
      id               BIGSERIAL PRIMARY KEY,
      event_id         TEXT NOT NULL,
@@ -234,6 +263,19 @@ export const SCHEMA_SQL = [
    )`,
   `CREATE INDEX IF NOT EXISTS lead_alert_followups_open_idx ON lead_alert_followups (due_at) WHERE done_at IS NULL`,
   `CREATE INDEX IF NOT EXISTS lead_alert_followups_event_idx ON lead_alert_followups (event_id)`,
+  `CREATE TABLE IF NOT EXISTS lead_alert_notes (
+     id               BIGSERIAL PRIMARY KEY,
+     person_key       TEXT NOT NULL,
+     event_id         TEXT,
+     followup_id      BIGINT,
+     body             TEXT NOT NULL,
+     created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+     created_by       TEXT,
+     created_email    TEXT,
+     hubspot_note_id  TEXT,
+     hubspot_error    TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS lead_alert_notes_person_idx ON lead_alert_notes (person_key, created_at DESC)`,
 ];
 
 let _schemaReady = null;
@@ -333,9 +375,14 @@ export function collapseByPerson(events) {
  */
 export function autoCloseReason(event, props, now = Date.now()) {
   if (!props) return null;
+  // An inbox message is answered when we reply in the inbox (threadClosePass):
+  // their own message moves "last contacted" too, so it proves nothing here.
+  if (event.type === "message") return null;
   const at = Date.parse(event.occurred_at);
   const contacted = Date.parse(props.notes_last_contacted || "");
-  if (Number.isFinite(contacted) && contacted > at) {
+  // A minute's grace: a logged missed call or an email reply moves "last
+  // contacted" to the moment of the alert itself.
+  if (Number.isFinite(contacted) && contacted > at + 60_000) {
     return { why: "Contact logged in HubSpot", at: new Date(Math.min(contacted, now)).toISOString() };
   }
   const status = clean(props.hs_lead_status);
@@ -352,8 +399,10 @@ export function autoCloseReason(event, props, now = Date.now()) {
 /** Notification text for one subscriber's batch of new alerts. */
 export function buildPush(events, badge, { now = Date.now(), tz } = {}) {
   const url = "/lead-alerts/";
-  if (events.length === 1) {
-    const e = events[0];
+  // Count people, not alerts: Rita's email reply and her voicemail are one lead.
+  const people = events.length > 1 ? collapseByPerson(events).map((g) => g.primary) : events;
+  if (people.length === 1) {
+    const e = people[0];
     const t = TYPES[e.type] || { label: "Lead" };
     const due = new Date(Date.parse(e.occurred_at) + FOLLOW_UP_MIN * 60_000);
     const bits = [e.detail, e.source].filter(Boolean).join(" · ");
@@ -363,10 +412,10 @@ export function buildPush(events, badge, { now = Date.now(), tz } = {}) {
       tag: e.email ? `p:${clean(e.email).toLowerCase()}` : e.id, url: `${url}#${encodeURIComponent(e.id)}`, badge,
     };
   }
-  const names = events.slice(0, 4).map((e) => e.name || e.email).filter(Boolean);
-  const more = events.length - names.length;
+  const names = people.slice(0, 4).map((e) => e.name || e.email).filter(Boolean);
+  const more = people.length - names.length;
   return {
-    title: `${events.length} new leads to follow up`,
+    title: `${people.length} new leads to follow up`,
     body: names.join(", ") + (more > 0 ? ` +${more} more` : ""),
     tag: `batch-${now}`, url, badge,
   };
@@ -552,6 +601,179 @@ export async function hubspotNewLeads(sinceMs) {
     });
   }
   return out;
+}
+
+// ── every action, not just "New lead" ────────────────────────────────────────
+// Forms, email replies, inbox messages and missed calls are read straight
+// from HubSpot, so nothing depends on a workflow remembering to set Lead
+// Status. A contact's latest form and latest reply are properties on the
+// contact; messages come from the inbox; missed calls from Aircall's logs.
+
+const ACTION_PROPS = ["email", "firstname", "lastname", "phone", "mobilephone", "company_tag", "hs_analytics_source",
+  "recent_conversion_event_name", "recent_conversion_date", "hs_sales_email_last_replied", "hs_email_last_reply_date"];
+
+export async function searchContactIds(filterGroups, sortProp) {
+  const ids = [];
+  let after;
+  for (let page = 0; page < 3; page++) {
+    const r = await hs("/crm/v3/objects/contacts/search", {
+      filterGroups, properties: ["hs_object_id"], sorts: [{ propertyName: sortProp, direction: "DESCENDING" }], limit: 100,
+      ...(after ? { after } : {}),
+    });
+    ids.push(...(r.results || []).map((x) => String(x.id)));
+    after = r.paging?.next?.after;
+    if (!after) break;
+  }
+  return ids;
+}
+
+export async function readContacts(ids, props = ACTION_PROPS) {
+  const out = new Map();
+  const list = [...new Set(ids.filter(Boolean).map(String))];
+  for (let i = 0; i < list.length; i += 100) {
+    const r = await hs("/crm/v3/objects/contacts/batch/read", { inputs: list.slice(i, i + 100).map((id) => ({ id })), properties: props });
+    for (const c of r.results || []) out.set(String(c.id), c.properties || {});
+  }
+  return out;
+}
+
+const person = (id, p) => ({
+  email: clean(p.email), name: fullName(p.firstname, p.lastname), phone: clean(p.mobilephone) || clean(p.phone),
+  contact_id: String(id), source: prettySource(p.hs_analytics_source),
+});
+
+/** Form submissions and email replies by Pacific Discovery contacts since `sinceMs`. */
+export async function hubspotFormsAndReplies(sinceMs) {
+  const tag = { propertyName: "company_tag", operator: "EQ", value: "Pacific Discovery" };
+  const gte = (p) => ({ propertyName: p, operator: "GTE", value: String(sinceMs) });
+  const [formIds, replyIds] = await Promise.all([
+    searchContactIds([{ filters: [tag, gte("recent_conversion_date")] }], "recent_conversion_date"),
+    searchContactIds([{ filters: [tag, gte("hs_sales_email_last_replied")] }, { filters: [tag, gte("hs_email_last_reply_date")] }], "lastmodifieddate"),
+  ]);
+  const props = await readContacts([...formIds, ...replyIds]);
+  const out = [];
+  for (const id of formIds) {
+    const p = props.get(id); if (!p) continue;
+    const at = Date.parse(p.recent_conversion_date || "");
+    if (!Number.isFinite(at) || at <= sinceMs) continue;
+    const f = formTier(p.recent_conversion_event_name);
+    if (f.skip) continue;
+    out.push({ id: `form:${id}:${at}`, type: "form", at, tier: f.tier, ...person(id, p),
+      detail: `${f.label}${p.recent_conversion_event_name ? " · " + clean(p.recent_conversion_event_name).replace(/^.*?:\s*/, "") : ""}`.slice(0, 200), ref_id: id });
+  }
+  for (const id of replyIds) {
+    const p = props.get(id); if (!p) continue;
+    for (const [prop, what] of [["hs_sales_email_last_replied", "Replied to a sales email"], ["hs_email_last_reply_date", "Replied to a marketing email"]]) {
+      const at = Date.parse(p[prop] || "");
+      if (!Number.isFinite(at) || at <= sinceMs) continue;
+      out.push({ id: `reply:${id}:${at}`, type: "reply", at, tier: "hot", ...person(id, p), detail: what, ref_id: id });
+    }
+  }
+  return out;
+}
+
+let _channels = null;
+export async function channelNames() {
+  if (_channels) return _channels;
+  const m = new Map();
+  try {
+    const r = await hsReq("GET", "/conversations/v3/conversations/channels?limit=100");
+    for (const c of r?.results || []) m.set(String(c.id), clean(c.name));
+  } catch { /* names are a nicety */ }
+  return (_channels = m);
+}
+const inboxIds = () => (process.env.LEAD_ALERTS_INBOX_IDS || "").split(",").map((x) => x.trim()).filter(Boolean);
+
+/**
+ * Inbox threads (WhatsApp, Instagram, chat, Messenger, email) whose latest
+ * message is from them and arrived since `sinceMs`: someone waiting on us.
+ * Only Pacific Discovery contacts, or any thread in LEAD_ALERTS_INBOX_IDS.
+ */
+export async function hubspotInboxMessages(sinceMs) {
+  const r = await hsReq("GET", `/conversations/v3/conversations/threads?sort=latestMessageTimestamp&latestMessageTimestampAfter=${encodeURIComponent(new Date(sinceMs).toISOString())}&limit=100`);
+  const threads = (r?.results || []).filter((t) => {
+    if (t.spam || t.archived) return false;
+    const got = Date.parse(t.latestMessageReceivedTimestamp || "");
+    const sent = Date.parse(t.latestMessageSentTimestamp || "");
+    return Number.isFinite(got) && got > sinceMs && !(Number.isFinite(sent) && sent >= got);
+  });
+  if (!threads.length) return [];
+  const [props, names] = await Promise.all([readContacts(threads.map((t) => t.associatedContactId)), channelNames()]);
+  const inboxes = inboxIds();
+  const out = [];
+  for (const t of threads) {
+    const cid = t.associatedContactId ? String(t.associatedContactId) : null;
+    const p = (cid && props.get(cid)) || {};
+    const ours = clean(p.company_tag) === "Pacific Discovery" || inboxes.includes(String(t.inboxId));
+    if (!ours) continue;
+    const at = Date.parse(t.latestMessageReceivedTimestamp);
+    const channel = names.get(String(t.originalChannelId)) || "Inbox";
+    out.push({ id: `msg:${t.id}:${at}`, type: "message", at, tier: "hot",
+      ...(cid ? person(cid, p) : { email: "", name: "Unknown sender", phone: "", contact_id: null, source: "" }),
+      detail: `${channel} message`, ref_id: String(t.id) });
+  }
+  return out;
+}
+
+// HubSpot's default call outcomes that mean nobody picked up.
+const MISSED = {
+  "73a0d17f-1163-4015-bdd5-ec830791da20": "Missed call", "9d9162e7-6cf3-4944-bf63-4dff82258764": "Missed call",
+  "b2cf5968-551e-4856-9783-52b3da59a7d0": "Voicemail", "17b47fee-58de-441e-a44c-c6300d46f273": "Voicemail",
+};
+const callLines = () => (process.env.LEAD_ALERTS_CALL_LINES || "Pacific Discovery").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+
+/** Inbound calls nobody answered (Aircall logs), on our lines or from our contacts, since `sinceMs`. */
+export async function hubspotMissedCalls(sinceMs) {
+  const r = await hs("/crm/v3/objects/calls/search", {
+    filterGroups: [{ filters: [
+      { propertyName: "hs_call_direction", operator: "EQ", value: "INBOUND" },
+      { propertyName: "hs_timestamp", operator: "GTE", value: String(sinceMs) },
+      { propertyName: "hs_call_disposition", operator: "IN", values: Object.keys(MISSED) },
+    ] }],
+    properties: ["hs_call_title", "hs_call_disposition", "hs_timestamp", "hs_call_from_number"],
+    sorts: [{ propertyName: "hs_timestamp", direction: "DESCENDING" }], limit: 100,
+  });
+  const calls = r.results || [];
+  if (!calls.length) return [];
+  const assoc = await hs("/crm/v4/associations/calls/contacts/batch/read", { inputs: calls.map((c) => ({ id: String(c.id) })) });
+  const contactOf = new Map((assoc.results || []).map((a) => [String(a.from?.id), a.to?.[0]?.toObjectId ? String(a.to[0].toObjectId) : null]));
+  const props = await readContacts([...contactOf.values()]);
+  const lines = callLines();
+  const out = [];
+  for (const c of calls) {
+    const x = c.properties || {};
+    const at = Date.parse(x.hs_timestamp || "");
+    if (!Number.isFinite(at) || at <= sinceMs) continue;
+    const cid = contactOf.get(String(c.id)) || null;
+    const p = (cid && props.get(cid)) || {};
+    const title = clean(x.hs_call_title);
+    const onLine = lines.some((l) => title.toLowerCase().includes(l));
+    if (!onLine && clean(p.company_tag) !== "Pacific Discovery") continue;
+    const line = (title.match(/ on (.+?)(?: - |$)/) || [])[1] || "";
+    const from = clean(x.hs_call_from_number) || (title.match(/\+\d[\d ()-]{6,}/) || [""])[0].trim();
+    const who = cid ? person(cid, p) : { email: "", name: "Unknown caller", phone: from, contact_id: null, source: "" };
+    if (!who.phone) who.phone = from;
+    out.push({ id: `call:${c.id}`, type: "call", at, tier: "hot", ...who,
+      detail: [MISSED[clean(x.hs_call_disposition)] || "Missed call", line].filter(Boolean).join(" · "), ref_id: String(c.id) });
+  }
+  return out;
+}
+
+/** Message alerts are answered when the inbox thread has a reply from us after them. */
+async function threadClosePass(now, report) {
+  const open = await q(`SELECT id, ref_id, occurred_at FROM lead_alert_events
+                         WHERE type = 'message' AND handled_at IS NULL AND occurred_at > $1 ORDER BY occurred_at DESC LIMIT 30`,
+    [new Date(now - AUTO_CLOSE_HOURS * 3600_000).toISOString()]);
+  for (const o of open) {
+    try {
+      const t = await hsReq("GET", `/conversations/v3/conversations/threads/${encodeURIComponent(o.ref_id)}`);
+      const sent = Date.parse(t?.latestMessageSentTimestamp || "");
+      if (!Number.isFinite(sent) || sent <= Date.parse(iso(o.occurred_at))) continue;
+      await q(`UPDATE lead_alert_events SET handled_at = $2, handled_by = 'HubSpot', handled_how = 'Replied in the HubSpot inbox'
+                WHERE id = $1 AND handled_at IS NULL`, [o.id, new Date(Math.min(sent, now)).toISOString()]);
+      report.autoClosed++;
+    } catch (e) { report.errors.push(`thread ${o.ref_id}: ${e.message.slice(0, 80)}`); }
+  }
 }
 
 function prettySource(s) {
@@ -810,7 +1032,7 @@ async function reminderPass(now, report) {
     const start = p?.online_since ? iso(p.online_since) : "1970-01-01T00:00:00.000Z";
     const due = await q(
       `SELECT e.* FROM lead_alert_events e
-        WHERE e.handled_at IS NULL
+        WHERE e.handled_at IS NULL AND e.tier IS DISTINCT FROM 'low'
           AND greatest(e.detected_at, $2::timestamptz) <= $3
           AND greatest(e.detected_at, $2::timestamptz) > $4
           AND NOT EXISTS (SELECT 1 FROM lead_alert_reminders r WHERE r.event_id = e.id AND r.email = $1)
@@ -871,7 +1093,7 @@ async function availabilityFor(row, now) {
   if (!flipped.length) return false;
   const offSince = flipped[0].offline_since ? iso(flipped[0].offline_since) : new Date(now - 24 * 3600_000).toISOString();
   const waiting = await q(
-    `SELECT * FROM lead_alert_events WHERE handled_at IS NULL AND detected_at >= $1
+    `SELECT * FROM lead_alert_events WHERE handled_at IS NULL AND detected_at >= $1 AND tier IS DISTINCT FROM 'low'
        AND occurred_at > now() - interval '${FEED_DAYS} days' ORDER BY occurred_at DESC LIMIT 100`, [offSince]);
   if (!waiting.length) return false;
   const list = collapseByPerson(waiting.map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }))).map((g) => g.primary);
@@ -894,30 +1116,32 @@ export async function prefsFor(email, now = Date.now()) {
 
 // ── the scan ────────────────────────────────────────────────────────────────
 
-async function baseline() {
-  const rows = await q(`SELECT value FROM lead_alert_state WHERE key = 'since'`);
+// When a source went live. First run ever: start from now, so going live
+// doesn't fire a day of alerts. 'since' = Lead Alerts itself; 'actions_since'
+// = forms, replies, inbox messages and missed calls (added later).
+export async function baseline(key = "since") {
+  const rows = await q(`SELECT value FROM lead_alert_state WHERE key = $1`, [key]);
   if (rows[0]?.value?.at) return Date.parse(rows[0].value.at);
-  // First run ever: start from now, so going live doesn't fire a day of alerts.
   const at = new Date().toISOString();
-  await q(`INSERT INTO lead_alert_state (key, value) VALUES ('since', $1::jsonb) ON CONFLICT (key) DO NOTHING`,
-    [JSON.stringify({ at })]);
-  const again = await q(`SELECT value FROM lead_alert_state WHERE key = 'since'`);
+  await q(`INSERT INTO lead_alert_state (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING`,
+    [key, JSON.stringify({ at })]);
+  const again = await q(`SELECT value FROM lead_alert_state WHERE key = $1`, [key]);
   return Date.parse(again[0]?.value?.at || at);
 }
 
 async function insertEvents(cands) {
   if (!cands.length) return [];
   const rows = await q(
-    `INSERT INTO lead_alert_events (id, type, occurred_at, email, name, phone, contact_id, detail, source, ref_id)
+    `INSERT INTO lead_alert_events (id, type, occurred_at, email, name, phone, contact_id, detail, source, ref_id, tier)
      SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(
        id text, type text, occurred_at timestamptz, email text, name text, phone text,
-       contact_id text, detail text, source text, ref_id text)
+       contact_id text, detail text, source text, ref_id text, tier text)
      ON CONFLICT (id) DO NOTHING
      RETURNING *`,
     [JSON.stringify(cands.map((c) => ({
       id: c.id, type: c.type, occurred_at: new Date(c.at).toISOString(), email: c.email || null,
       name: c.name || null, phone: c.phone || null, contact_id: c.contact_id || null,
-      detail: c.detail || null, source: c.source || null, ref_id: c.ref_id || null,
+      detail: c.detail || null, source: c.source || null, ref_id: c.ref_id || null, tier: c.tier || null,
     })))]);
   return rows;
 }
@@ -952,7 +1176,18 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
     catch (e) { report.errors.push(`hubspot: ${e.message}`); }
   }
 
-  // 3. Suppress HubSpot leads already covered by an app/quiz alert (stored or new).
+  // 2b. Every other action: forms, email replies, inbox messages, missed calls.
+  let actions = [];
+  if (hsToken()) {
+    const actionsFrom = Math.max(await baseline("actions_since"), now - LOOKBACK_HOURS * 3600_000);
+    for (const [name, fn] of [["forms/replies", hubspotFormsAndReplies], ["inbox", hubspotInboxMessages], ["calls", hubspotMissedCalls]]) {
+      try { actions = actions.concat(await fn(actionsFrom)); }
+      catch (e) { report.errors.push(`${name}: ${e.message}`); }
+    }
+  }
+
+  // 3. Suppress HubSpot "New lead" pings already covered by another alert
+  //    (an app, quiz, form, reply… — stored or new) for the same email.
   if (leads.length) {
     const emails = [...new Set(leads.map((l) => l.email.toLowerCase()).filter(Boolean))];
     const stored = emails.length ? await q(
@@ -961,6 +1196,7 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
           AND occurred_at > $2`, [emails, new Date(from - SUPPRESS_HOURS * 3600_000).toISOString()]) : [];
     const others = [
       ...neonC.map((c) => ({ email: c.email, at: c.at })),
+      ...actions.map((c) => ({ email: c.email, at: c.at })),
       ...stored.map((r) => ({ email: r.email, at: Date.parse(r.occurred_at) })),
     ];
     const kept = suppressDuplicateLeads(leads, others);
@@ -983,14 +1219,17 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
   }
 
   // 5. Store. Only rows inserted by THIS pass get pushed.
-  const fresh = await insertEvents([...neonC, ...leads]);
+  const fresh = await insertEvents([...neonC, ...actions, ...leads]);
   report.inserted = fresh.length;
   report.newIds = fresh.map((e) => e.id);
 
   // 6. Push the new ones: one notification each for up to 3, else a summary.
-  if (fresh.length) {
-    fresh.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
-    const asClient = fresh.map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }));
+  //    Low-priority ones (newsletter sign-ups…) are listed in the app, not pushed.
+  const loud = fresh.filter((e) => e.tier !== "low");
+  report.quiet = fresh.length - loud.length;
+  if (loud.length) {
+    loud.sort((a, b) => Date.parse(a.occurred_at) - Date.parse(b.occurred_at));
+    const asClient = loud.map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }));
     const batches = asClient.length <= 3 ? asClient.map((e) => [e]) : [asClient.slice().reverse()];
     try {
       report.pushed = { sent: 0, failed: 0, removed: 0, held: 0 };
@@ -998,21 +1237,21 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
         const r = await pushToAll((email, badge, pref) => buildPush(b, badge, { now, tz: pref?.tz || undefined }), { now });
         for (const k of Object.keys(report.pushed)) report.pushed[k] += r[k] || 0;
       }
-      await q(`UPDATE lead_alert_events SET pushed_at = now() WHERE id = ANY($1::text[])`, [fresh.map((e) => e.id)]);
+      await q(`UPDATE lead_alert_events SET pushed_at = now() WHERE id = ANY($1::text[])`, [loud.map((e) => e.id)]);
     } catch (e) { report.errors.push(`push: ${e.message}`); }
   }
 
   // 7. Close alerts HubSpot shows were followed up.
   try {
     const open = await q(
-      `SELECT id, occurred_at, contact_id FROM lead_alert_events
+      `SELECT id, type, occurred_at, contact_id FROM lead_alert_events
         WHERE handled_at IS NULL AND contact_id IS NOT NULL
           AND occurred_at > $1
         ORDER BY occurred_at DESC LIMIT 100`, [new Date(now - AUTO_CLOSE_HOURS * 3600_000).toISOString()]);
     if (open.length && hsToken()) {
       const act = await hubspotActivity(open.map((o) => o.contact_id));
       for (const o of open) {
-        const done = autoCloseReason({ occurred_at: iso(o.occurred_at) }, act.get(String(o.contact_id)), now);
+        const done = autoCloseReason({ type: o.type, occurred_at: iso(o.occurred_at) }, act.get(String(o.contact_id)), now);
         if (!done) continue;
         await q(`UPDATE lead_alert_events SET handled_at = $3, handled_by = 'HubSpot', handled_how = $2
                   WHERE id = $1 AND handled_at IS NULL`, [o.id, done.why, done.at]);
@@ -1020,6 +1259,12 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
       }
     }
   } catch (e) { report.errors.push(`auto-close: ${e.message}`); }
+
+  // 7b. Inbox messages: closed when we've replied in the thread.
+  if (hsToken()) {
+    try { await threadClosePass(now, report); }
+    catch (e) { report.errors.push(`threads: ${e.message}`); }
+  }
 
   // 8. "Still waiting" reminders, per person, only while they're on.
   try { await reminderPass(now, report); }
@@ -1056,6 +1301,7 @@ export function toClient(r) {
     handledHow: r.handled_how || "",
     closedReason: r.closed_reason || "",
     mergedInto: r.merged_into || null,
+    tier: r.tier || "",
     personKey: personKey(r),
   };
 }
@@ -1136,6 +1382,13 @@ export async function feedFor(email, now = Date.now()) {
   }
   for (const e of events) { delete e._lastDone; delete e._openFus; }
   followUps.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
+  // Notes: the person's whole history on every card for them.
+  const notes = await notesFor([...new Set(events.map((e) => e.personKey))], events.map((e) => e.id));
+  for (const e of events) e.notes = (notes.get(e.personKey) || []).slice(0, 30);
+  for (const f of followUps) {
+    const ev = events.find((e) => e.id === f.eventId);
+    f.notes = ev?.notes || [];
+  }
   for (const f of followUps) {
     const ev = events.find((e) => e.id === f.eventId);
     f.suggest = ev?.suggest || null;
@@ -1154,7 +1407,7 @@ export async function feedFor(email, now = Date.now()) {
 export function stats(events, now = Date.now()) {
   const startOf = (e) => Date.parse(e.clockStartAt || e.occurredAt);
   const open = events.filter((e) => !e.handledAt);
-  const overdue = open.filter((e) => now - startOf(e) > FOLLOW_UP_MIN * 60_000);
+  const overdue = open.filter((e) => e.tier !== "low" && now - startOf(e) > FOLLOW_UP_MIN * 60_000);
   const mins = events.filter((e) => e.handledAt)
     .map((e) => Math.max(0, (Date.parse(e.handledAt) - startOf(e)) / 60_000))
     .filter((m) => Number.isFinite(m))
@@ -1290,7 +1543,72 @@ export async function logContact(eventId, input, user, now = Date.now()) {
   if (v.close) await closeEvent(eventId, v.close);
   else await q(`UPDATE lead_alert_events SET closed_reason = NULL, closed_at = NULL WHERE id = ANY($1::text[])`, [ids]);
   const fu = v.next ? await addFollowUp(ev, v.next, { outcome: v.outcome, user, now }) : null;
+  const note = clean(input.note) || v.next?.note;
+  if (note) await addNote(ev, note, user, { followupId: fu?.id || null });
   return { event: toClient((await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0]), followUp: fu ? followUpToClient(fu, ev) : null };
+}
+
+// ── notes ───────────────────────────────────────────────────────────────────
+// Notes belong to the PERSON, not one alert: every card for them shows the
+// whole history, and the AI overview reads it. Each is also written to the
+// HubSpot contact as a note, so it lives on in the CRM.
+
+export async function addNote(ev, body, user, { followupId = null } = {}) {
+  await ensureSchema();
+  const text = clean(body).slice(0, 4000);
+  if (!text) throw Object.assign(new Error("Write a note first."), { status: 400 });
+  const row = (await q(
+    `INSERT INTO lead_alert_notes (person_key, event_id, followup_id, body, created_by, created_email)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+    [personKey(ev), ev.id, followupId, text, user.name || user.email || null, clean(user.email).toLowerCase() || null]))[0];
+  if (hsToken()) {
+    try {
+      const contactId = await contactIdFor(ev);
+      if (!contactId) throw new Error("No HubSpot contact for this lead yet");
+      const r = await hsReq("POST", "/crm/v3/objects/notes", {
+        properties: { hs_timestamp: new Date().toISOString(), hs_note_body: `${text}\n\n— ${user.name || user.email} via Lead Alerts` },
+        associations: [{ to: { id: String(contactId) }, types: [{ associationCategory: "HUBSPOT_DEFINED", associationTypeId: 202 }] }],
+      });
+      await q(`UPDATE lead_alert_notes SET hubspot_note_id = $2 WHERE id = $1`, [row.id, r?.id ? String(r.id) : null]);
+      row.hubspot_note_id = r?.id || null;
+    } catch (e) {
+      console.warn("[lead-alerts] HubSpot note:", e.message);
+      await q(`UPDATE lead_alert_notes SET hubspot_error = $2 WHERE id = $1`, [row.id, String(e.message).slice(0, 300)]);
+      row.hubspot_error = e.message;
+    }
+  }
+  return noteToClient(row);
+}
+
+export function noteToClient(n) {
+  return { id: String(n.id), body: n.body, at: iso(n.created_at), by: n.created_by || "", inHubSpot: !!n.hubspot_note_id, hubspotError: n.hubspot_error || "" };
+}
+
+/** A note on its own ("Add note" on a card). */
+export async function noteFor(eventId, body, user) {
+  await ensureSchema();
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
+  if (!ev) throw notFound();
+  return addNote(ev, body, user);
+}
+
+/** Every note for these people, newest first — including notes written on follow-ups before notes existed. */
+export async function notesFor(keys, eventIds = []) {
+  if (!keys.length) return new Map();
+  const rows = await q(`SELECT * FROM lead_alert_notes WHERE person_key = ANY($1::text[]) ORDER BY created_at DESC`, [keys]);
+  const legacy = eventIds.length ? await q(
+    `SELECT f.id, f.note, f.created_at, f.created_by, e.email, e.contact_id, e.id AS eid FROM lead_alert_followups f
+       JOIN lead_alert_events e ON e.id = f.event_id
+      WHERE f.event_id = ANY($1::text[]) AND coalesce(f.note, '') <> '' AND f.done_how IS DISTINCT FROM 'Cancelled (undo)'
+        AND NOT EXISTS (SELECT 1 FROM lead_alert_notes n WHERE n.followup_id = f.id)`, [eventIds]) : [];
+  const m = new Map(keys.map((k) => [k, []]));
+  for (const n of rows) m.get(n.person_key)?.push(noteToClient(n));
+  for (const f of legacy) {
+    const k = personKey({ id: f.eid, email: f.email, contact_id: f.contact_id });
+    m.get(k)?.push({ id: `f${f.id}`, body: f.note, at: iso(f.created_at), by: f.created_by || "", inHubSpot: false, hubspotError: "" });
+  }
+  for (const list of m.values()) list.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  return m;
 }
 
 /** A follow-up is done: what happened, then the next one (or close). */
@@ -1309,6 +1627,8 @@ export async function completeFollowUp(id, input, user, now = Date.now()) {
   const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [fu.event_id]))[0];
   if (v.close) await closeEvent(fu.event_id, v.close);
   const next = v.next ? await addFollowUp(ev, v.next, { outcome: v.outcome, user, parentId: fu.id, now }) : null;
+  const note = clean(input.note) || v.next?.note;
+  if (note) await addNote(ev, note, user, { followupId: next?.id || fu.id });
   return { followUp: next ? followUpToClient(next, ev) : null };
 }
 
@@ -1328,8 +1648,14 @@ export async function setFollowUp(eventId, input, user, now = Date.now()) {
     await q(`UPDATE lead_alert_events SET handled_at = now(), handled_by = $2, handled_how = 'Marked contacted' WHERE id = $1 AND handled_at IS NULL`,
       [eventId, user.name || user.email]);
   }
-  if (v.close) { await closeEvent(eventId, v.close); return { followUp: null }; }
+  const note = clean(input.note) || v.next?.note;
+  if (v.close) {
+    await closeEvent(eventId, v.close);
+    if (note) await addNote(ev, note, user);
+    return { followUp: null };
+  }
   const fu = await addFollowUp(ev, v.next, { outcome: "", user, now });
+  if (note) await addNote(ev, note, user, { followupId: fu.id });
   return { followUp: followUpToClient(fu, ev) };
 }
 

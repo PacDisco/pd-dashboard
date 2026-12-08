@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import {
   appDetail, autoCloseReason, buildDigest, buildPush, buildReminder, newLeadSetAt, stats, suppressDuplicateLeads, hubspotUrl,
-  suggestNext, validateContact, buildFollowUpPush, TRACKS, personKey, collapseByPerson,
+  suggestNext, validateContact, buildFollowUpPush, TRACKS, personKey, collapseByPerson, formTier,
 } from "../netlify/functions/_shared/lead-alerts.mjs";
 
 const tests = [];
@@ -188,6 +188,33 @@ test("buildPush: a second alert for the same person replaces the first on the lo
   assert.equal(a.tag, "p:dana@x.com");
   assert.equal(b.tag, a.tag);
   assert.equal(b.url, "/lead-alerts/#quiz%3A1");
+});
+
+test("formTier: what each HubSpot form means", () => {
+  assert.deepEqual(formTier("Contact Us - Get in Touch | Pacific Discovery: PD | Contact Us Form"), { tier: "hot", label: "Contact form" });
+  assert.deepEqual(formTier("Facebook Lead Ads: Tier 1 DMA's"), { tier: "warm", label: "Lead ad" });
+  assert.deepEqual(formTier("Request Program Booklet | Pacific Discovery: PD Website Program Booklet Form"), { tier: "warm", label: "Booklet request" });
+  assert.deepEqual(formTier("Request Gap Year Guide | Pacific Discovery: Gap Year Guide Request"), { tier: "warm", label: "Guide request" });
+  assert.deepEqual(formTier("Gap Year & Study Abroad Programs | Pacific Discovery: Footer newsletter sign-up"), { tier: "low", label: "Newsletter sign-up" });
+  assert.deepEqual(formTier("Meetings Link: megan-mckelvey"), { tier: "low", label: "Meeting booked" });
+  assert.deepEqual(formTier("Gap Year Quiz — Pacific Discovery: Gap year quiz (apply.pacificdiscovery.org/quiz)"), { skip: true });
+  assert.deepEqual(formTier("Apply — Pacific Discovery: Application step 1 (apply.pacificdiscovery.org)"), { skip: true });
+  assert.deepEqual(formTier("Some new popup"), { tier: "warm", label: "Form" });
+  // Quiet list is configurable; a contact form is never quiet.
+  process.env.LEAD_ALERTS_QUIET_FORMS = "popup,contact us";
+  assert.equal(formTier("Some new popup").tier, "low");
+  assert.equal(formTier("Contact Us form").tier, "hot");
+  assert.equal(formTier("Footer newsletter sign-up").tier, "warm");
+  delete process.env.LEAD_ALERTS_QUIET_FORMS;
+});
+
+test("autoCloseReason: a missed call or reply doesn't close itself; messages close only from the inbox", () => {
+  const at = "2026-12-08T01:00:00.000Z";
+  const t = Date.parse(at);
+  // The logged inbound call / reply moves "last contacted" to (about) the alert itself: stays open.
+  assert.equal(autoCloseReason({ type: "call", occurred_at: at }, { notes_last_contacted: new Date(t + 30_000).toISOString() }), null);
+  assert.equal(autoCloseReason({ type: "reply", occurred_at: at }, { notes_last_contacted: new Date(t + 5 * 60_000).toISOString() })?.why, "Contact logged in HubSpot");
+  assert.equal(autoCloseReason({ type: "message", occurred_at: at }, { notes_last_contacted: new Date(t + 60 * 60_000).toISOString(), hs_lead_status: "Admissions", hs_lead_status_changed_at: new Date(t + 60_000).toISOString() }), null);
 });
 
 let failed = 0;

@@ -106,3 +106,24 @@ CREATE TABLE IF NOT EXISTS lead_alert_overviews (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
   error       TEXT
 );
+
+-- Every action (see LEAD-ALERTS.md → Every action): hot / warm / low
+
+ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS tier TEXT;
+
+-- Notes on a person, kept for good (see LEAD-ALERTS.md → Notes)
+
+CREATE TABLE IF NOT EXISTS lead_alert_notes (
+  id               BIGSERIAL PRIMARY KEY,
+  person_key       TEXT NOT NULL,
+  event_id         TEXT,
+  followup_id      BIGINT,
+  body             TEXT NOT NULL,
+  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by       TEXT,
+  created_email    TEXT,
+  hubspot_note_id  TEXT,
+  hubspot_error    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS lead_alert_notes_person_idx ON lead_alert_notes (person_key, created_at DESC);
