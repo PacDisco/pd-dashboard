@@ -558,7 +558,8 @@ function linksSettings() {
       ${text('shareMessage', 'Suggested message they send', 'Must include {link}. Students can edit it before sending.')}
       ${text('inviteHeadline', 'Invite page: headline', '', false)}
       ${text('inviteBody', 'Invite page: text')}
-      ${text('smallPrint', 'Small print (both pages)')}
+      ${text('smallPrint', 'Student\u2019s page: small print')}
+      ${text('inviteSmallPrint', 'Invite page: small print', 'Friends see this. Don\u2019t mention the referrer\u2019s reward here.')}
       <h3 style="margin:16px 0 8px;font-size:15px">Emails</h3>
       ${text('notifyEmails', 'Send referral alerts to', 'Comma separated. Empty: the admissions alert address (admissions@pacificdiscovery.org).', false)}
       <label class="check"><input type="checkbox" data-k="emailReferrerOnEnrol" ${d.settings.emailReferrerOnEnrol ? 'checked' : ''}><span>Email the student when their friend enrolls ("your reward is on its way")</span></label>
@@ -576,7 +577,8 @@ function linksSettings() {
     $('#ls-prev').innerHTML = `<div class="prev"><h4>Student's page</h4>${esc(fillText(st.referrerIntro, v))}</div>
       <div class="prev"><h4>Message they send</h4>${esc(fillText(st.shareMessage, v))}</div>
       <div class="prev"><h4>Friend's invite page</h4><strong>${esc(fillText(st.inviteHeadline, v))}</strong><br>${esc(fillText(st.inviteBody, v))}${st.friendDiscount > 0 ? `<br><span class="chip chip--live" style="margin-top:6px">${esc(v.discount)} off your tuition</span>` : ''}</div>
-      <div class="prev"><h4>Small print</h4>${esc(fillText(st.smallPrint, v))}</div>`;
+      <div class="prev"><h4>Invite page small print</h4>${esc(fillText(st.inviteSmallPrint, v))}</div>
+      <div class="prev"><h4>Student's page small print</h4>${esc(fillText(st.smallPrint, v))}</div>`;
   };
   inputs.forEach((el) => el.addEventListener('input', preview));
   preview();
