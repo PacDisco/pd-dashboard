@@ -74,15 +74,29 @@ try {
     assert.match(await page.locator('tr[data-code=sam-k7q2]').textContent(), /14.*2.*1/);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/links-4-people.png`, fullPage: true });
   });
-  await t('add someone by hand (no email)', async () => {
-    await page.fill('#nc-email', 'new.alum@example.com'); await page.fill('#nc-first', 'Noor');
+  await t('add an agent by hand with agency + own rate (no email)', async () => {
+    await page.selectOption('#nc-kind', 'agent');
+    await page.fill('#nc-email', 'heleen@agency.nl'); await page.fill('#nc-first', 'Heleen'); await page.fill('#nc-last', 'Visser');
+    await page.fill('#nc-org', 'Weg-Wijs');
+    await page.selectOption('#nc-ctype', 'percent'); await page.fill('#nc-cval', '12'); await page.fill('#nc-notes', 'MoU Dec 2026');
     await page.uncheck('#nc-send');
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/links-4a-add-agent.png`, fullPage: true });
     await page.click('#nc-go');
-    await page.waitForSelector('tr[data-code^=noor-]');
+    await page.waitForSelector('tr[data-code^=heleen-]');
+    assert.match(await page.locator('tr[data-code^=heleen-]').textContent(), /Agent[\s\S]*12% of tuition paid[\s\S]*own rate/);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/links-4b-people-agent.png`, fullPage: true });
+  });
+  await t('edit: switch Ana to instructor', async () => {
+    await page.click('tr[data-code=ana-p3x9] [data-edit]');
+    await page.selectOption('#ed-kind', 'instructor');
+    await page.click('dialog [data-ok]');
+    await page.waitForFunction(() => /Instructor/.test(document.querySelector('tr[data-code=ana-p3x9]')?.textContent || ''));
+    const k = (await pool.query(`SELECT referrer_kind FROM referral_codes WHERE code = 'ana-p3x9'`)).rows[0].referrer_kind;
+    assert.equal(k, 'instructor');
   });
   await t('settings: live preview, save', async () => {
     await page.click('[data-view=settings]');
-    await page.fill('#ls-referrerReward', '250');
+    await page.fill('#ls-commission', '250');
     await page.fill('#ls-rewardLabel', '{reward} trip credit');
     assert.match(await page.locator('#ls-prev').textContent(), /\$250 trip credit/);
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/links-5-settings.png`, fullPage: true });
@@ -90,6 +104,19 @@ try {
     await page.waitForSelector('.toast');
     const s = (await pool.query(`SELECT settings FROM referral_settings WHERE id = 'pd'`)).rows[0].settings;
     assert.equal(s.referrerReward, 250); assert.equal(s.rewardLabel, '{reward} trip credit');
+  });
+  await t('agent settings: % commission, no discount, preview with agency', async () => {
+    await page.click('[data-kind=agent]');
+    await page.fill('#ls-commission', '15');
+    assert.match(await page.locator('#ls-prev').textContent(), /Heleen V\. from Weg-Wijs recommends/);
+    assert.match(await page.locator('#ls-prev').textContent(), /commission of 15% of tuition paid/);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/links-6-agent-settings.png`, fullPage: true });
+    await page.click('#ls-save');
+    await page.waitForFunction(() => document.querySelectorAll('.toast').length > 0);
+    await page.waitForTimeout(300);
+    const s = (await pool.query(`SELECT settings FROM referral_settings WHERE id = 'pd'`)).rows[0].settings;
+    assert.equal(s.kinds.agent.commission, 15);
+    assert.equal(s.referrerReward, 250, 'student settings kept');
   });
   assert.deepEqual(errors, []);
 } finally { await browser.close(); server.close(); await pool.end(); }

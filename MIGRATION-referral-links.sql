@@ -70,3 +70,14 @@ ALTER TABLE referrals ADD COLUMN IF NOT EXISTS checked_at        TIMESTAMPTZ;   
 CREATE UNIQUE INDEX IF NOT EXISTS referrals_link_unique ON referrals (ref_code, lower(referred_email)) WHERE source = 'link';
 CREATE INDEX IF NOT EXISTS referrals_code_idx   ON referrals (ref_code) WHERE ref_code IS NOT NULL;
 CREATE INDEX IF NOT EXISTS referrals_reward_idx ON referrals (reward_status) WHERE source = 'link';
+
+-- ── Referrer types (Dec 2026): students/alumni, agents, instructors ───────────
+-- Agents and instructors are added by hand in the dashboard. Defaults per type
+-- live in referral_settings.settings.kinds; commission_* overrides one referrer.
+ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS referrer_kind    TEXT NOT NULL DEFAULT 'student';  -- 'student' | 'agent' | 'instructor'
+ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS org_name         TEXT;           -- agency name, shown on the invite page
+ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS commission_type  TEXT;           -- 'percent' | 'fixed'; NULL = the type's default
+ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS commission_value NUMERIC(10,2);
+ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS notes            TEXT;           -- e.g. which agreement/MoU the rate comes from
+ALTER TABLE referrals      ADD COLUMN IF NOT EXISTS referrer_kind    TEXT;
+ALTER TABLE referrals      ADD COLUMN IF NOT EXISTS reward_basis     TEXT;           -- how the reward was worked out, e.g. '10% of $14,500'

@@ -92,6 +92,21 @@ edits the rewards and wording, lists everyone, and records payouts.
 - **Turn off** stops a link working and signs that person out.
 - **Give someone a link** creates a link for anyone, for example an alum using a different email. **Email link** sends them a sign-in that lasts 7 days.
 
+## Agents and instructors
+
+Each link has a type: **Student / alum**, **Agent** or **Instructor**.
+
+- **Adding them:** students qualify automatically. Agents and instructors are added under **Referrers & links → Give someone a link**. Pick the type, add the agency for agents, and they sign in at `/referrals` with that email. **Edit** changes someone's type, agency, name or rate.
+- **Rewards by type**, set under **Rewards & wording** with the Student / Agent / Instructor buttons:
+  - Students: a fixed reward.
+  - Agents: a **% of tuition paid** or a fixed amount. The default is 10%.
+  - Instructors: a fixed bonus. The default is $250, or you can choose a %.
+- **Per-agent override:** set a rate when you add or edit an agent whose MoU differs, e.g. 12% or $750 fixed. "Commission" on the Referrers list shows *own rate* or *default*.
+- **How a % is worked out:** from the tuition the family **actually paid** when it's paid in full. That's the payments logged on their HubSpot deal plus pd-apply's record, with card surcharges excluded. It falls back to the deal amount if nothing is logged. The working is saved with the reward (e.g. "10% of $8,800 paid") and shown in the dashboard and the admissions email.
+- **Friend discount by type:** the defaults are $0 for agents and $500 for instructors. With $0 there's no discount and the student **keeps the pay-in-full discount**. Above $0, the discount replaces the pay-in-full discount, as it does for student referrals.
+- **Wording by type:** an agent's invite says "Heleen V. from Weg-Wijs recommends Pacific Discovery". An instructor's says they lead Pacific Discovery programs. Invite pages never mention the reward or commission.
+- **Emails:** admissions gets "Commission due" or "Referral bonus due". The agent gets "Your $880 commission is on its way; it will be paid under your agreement".
+
 ## Tests
 
 `node test/referral-links.test.mjs` (API, needs TEST_PG_URL) and

@@ -3,7 +3,7 @@
 // Needs TEST_PG_URL (a Postgres with MIGRATION-apply, -referral and -referral-links applied).
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { __setSql, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralReward } from '../netlify/functions/apply-forms.mjs';
+import { __setSql, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralCodeEdit, referralReward } from '../netlify/functions/apply-forms.mjs';
 
 const url = process.env.TEST_PG_URL;
 if (!url) { console.log('referral-links: skipped (set TEST_PG_URL)'); process.exit(0); }
@@ -78,6 +78,25 @@ await t('turn a link off: signs them out everywhere', async () => {
   assert.equal(r.active, false);
   assert.equal((await pool.query(`SELECT count(*)::int n FROM referral_logins WHERE code = $1`, [code])).rows[0].n, 0);
   assert.equal((await body(await referralCodeUpdate({ code: 'zzz-0000', active: true }, admissions))).status, 404);
+});
+
+await t('agents + instructors: add with type, agency and own rate; edit; per-type settings', async () => {
+  const bad = await body(await referralCodeCreate({ email: 'x@agency.nl', kind: 'agent', commissionType: 'percent', commissionValue: 150 }, admissions));
+  assert.equal(bad.status, 422);
+  const a = await body(await referralCodeCreate({ email: 'heleen@agency.nl', first: 'Heleen', last: 'Visser', kind: 'agent', org: 'Weg-Wijs', commissionType: 'percent', commissionValue: '12', notes: 'MoU Dec 2026' }, admissions));
+  assert.equal(a.status, 200);
+  assert.deepEqual([a.code.referrer_kind, a.code.org_name, a.code.commission_type, Number(a.code.commission_value)], ['agent', 'Weg-Wijs', 'percent', 12]);
+  const e = await body(await referralCodeEdit({ code: a.code.code, kind: 'agent', org: 'Weg-Wijs', commissionType: '', commissionValue: '' }, admissions));
+  assert.equal(e.code.commission_type, null, 'back to the default');
+  const i = await body(await referralCodeCreate({ email: 'tama@pd.org', first: 'Tama', kind: 'instructor' }, admissions));
+  assert.equal(i.code.referrer_kind, 'instructor');
+  const s = await body(await referralLinksSettings({ settings: { referrerReward: 300, kinds: { agent: { commissionType: 'percent', commission: 15, friendDiscount: 0 }, instructor: { commission: 200 } } } }, admissions));
+  assert.equal(s.status, 200);
+  assert.equal(s.settings.kinds.agent.commission, 15); assert.equal(s.settings.kinds.instructor.commission, 200); assert.equal(s.settings.kinds.instructor.friendDiscount, 500, 'default');
+  const badS = await body(await referralLinksSettings({ settings: { kinds: { agent: { commissionType: 'percent', commission: 120 } } } }, admissions));
+  assert.equal(badS.status, 422);
+  const d = await referralLinks(new URL('https://x/?q=weg-wijs'));
+  assert.equal(d.codes[0].org_name, 'Weg-Wijs');
 });
 
 await pool.end();

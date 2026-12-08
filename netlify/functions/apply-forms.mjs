@@ -24,8 +24,9 @@
 //   POST referral-hubspot-setup        create the pd_referral* properties + "Referred by" association
 //   GET  referral-links                → { settings, defaults, codes, referrals, totals }  (personal referral links)
 //   POST referral-links-settings { settings }          reward amounts + wording (publish role)
-//   POST referral-code-create { email, first, last, send }  give someone a link by hand (admin/admissions)
+//   POST referral-code-create { email, first, last, kind, org, commissionType, commissionValue, notes, send }  give someone a link by hand
 //   POST referral-code-update { code, active }         turn a link off / on (admin/admissions)
+//   POST referral-code-edit   { code, kind, org, first, last, commissionType, commissionValue, notes }  type, agency, commission override
 //   POST referral-code-send   { code }                 email them their link via pd-apply (admin/admissions)
 //   POST referral-reward      { id, status, note }     mark a reward paid / due / void (admin/admissions)
 //   POST referral-links-sweep                          check every referred friend now, via pd-apply
@@ -56,7 +57,7 @@ import { lintQuiz, QUIZ_FORM_ID } from "../../apply-form/quiz-kit.mjs";
 import { checkResultPrograms, programUrl } from "../../apply-form/quiz-programs.mjs";
 import { htmlToTerms, TERMS_DOC_ID } from "../../apply-form/terms-kit.mjs";
 import { lintReferral, REFERRAL_FORM_ID, REFERRAL_PROPERTIES, DEFAULT_ASSOCIATION_LABEL } from "../../apply-form/referral-kit.mjs";
-import { DEFAULT_SETTINGS as LINK_DEFAULTS, mergeSettings as mergeLinkSettings, cleanSettings as cleanLinkSettings, newCode, cleanCode } from "../../apply-form/referral-links-kit.mjs";
+import { DEFAULT_SETTINGS as LINK_DEFAULTS, KIND_DEFAULTS as LINK_KIND_DEFAULTS, mergeSettings as mergeLinkSettings, cleanSettings as cleanLinkSettings, newCode, cleanCode, cleanKind, cleanCommission } from "../../apply-form/referral-links-kit.mjs";
 
 export const FORM_ID = "pd-application";
 // ?form=quiz / ?form=referral (GET) or { form: "quiz" | "referral" } (POST)
@@ -208,6 +209,7 @@ export default async (req, context, deps = {}) => {
       case "referral-links-settings": return await referralLinksSettings(body, user);
       case "referral-code-create": return await referralCodeCreate(body, user);
       case "referral-code-update": return await referralCodeUpdate(body, user);
+      case "referral-code-edit": return await referralCodeEdit(body, user);
       case "referral-code-send": return await referralLinkService("send-link", { code: body.code }, user);
       case "referral-reward": return await referralReward(body, user);
       case "referral-links-sweep": return await referralLinkService("sweep", {}, user);
@@ -703,23 +705,25 @@ export async function referralLinks(url) {
     saved = (await db()`SELECT settings, updated_at, updated_by FROM referral_settings WHERE id = 'pd'`)[0] || null;
     codes = await db().query(
       `SELECT c.code, c.email, c.first_name, c.last_name, c.hubspot_contact_id, c.basis, c.created_by, c.active, c.clicks,
+              c.referrer_kind, c.org_name, c.commission_type, c.commission_value, c.notes,
               c.last_click_at, c.last_login_at, c.created_at,
               count(r.id) FILTER (WHERE r.stage IS DISTINCT FROM 'duplicate')::int AS referred,
               count(r.id) FILTER (WHERE r.stage IN ('enrolled', 'paid in full'))::int AS enrolled,
               coalesce(sum(r.reward_amount) FILTER (WHERE r.reward_status = 'paid'), 0)::float AS paid
          FROM referral_codes c LEFT JOIN referrals r ON r.source = 'link' AND r.ref_code = c.code
-        WHERE ($1 = '%%' OR lower(c.email) LIKE $1 OR c.code LIKE $1 OR lower(coalesce(c.first_name,'') || ' ' || coalesce(c.last_name,'')) LIKE $1)
+        WHERE ($1 = '%%' OR lower(c.email) LIKE $1 OR c.code LIKE $1 OR lower(coalesce(c.org_name,'')) LIKE $1 OR lower(coalesce(c.first_name,'') || ' ' || coalesce(c.last_name,'')) LIKE $1)
         GROUP BY c.code ORDER BY max(r.created_at) DESC NULLS LAST, c.created_at DESC LIMIT 500`, [like]);
     referrals = await db().query(
       `SELECT id, ref_code, referrer_email, referrer_first_name, referrer_last_name, referred_email, referred_first_name, referred_last_name,
               referred_contact_id, referrer_contact_id, referred_existed, application_id, quiz_response_id, stage, stage_at,
-              reward_status, reward_amount, friend_discount, reward_due_at, reward_paid_at, reward_paid_by, reward_note, sync, created_at
+              reward_status, reward_amount, friend_discount, reward_due_at, reward_paid_at, reward_paid_by, reward_note, sync, created_at,
+              referrer_kind, reward_basis
          FROM referrals WHERE source = 'link'
           AND ($1 = '%%' OR lower(referred_email) LIKE $1 OR lower(referrer_email) LIKE $1 OR ref_code LIKE $1
                OR lower(coalesce(referred_first_name,'') || ' ' || coalesce(referred_last_name,'')) LIKE $1)
         ORDER BY (reward_status = 'due') DESC, created_at DESC LIMIT 500`, [like]);
   } catch (err) {
-    if (missingTable(err)) return { warning: MIGRATION_HINT, settings: mergeLinkSettings({}), defaults: LINK_DEFAULTS, codes: [], referrals: [], totals: {} };
+    if (missingTable(err)) return { warning: MIGRATION_HINT, settings: mergeLinkSettings({}), defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes: [], referrals: [], totals: {} };
     throw err;
   }
   const totals = (await db().query(
@@ -734,7 +738,7 @@ export async function referralLinks(url) {
             coalesce(sum(reward_amount) FILTER (WHERE reward_status = 'paid'), 0)::float AS paid_amount
        FROM referrals WHERE source = 'link'`))[0];
   return { settings: mergeLinkSettings(saved?.settings || {}), saved: saved?.settings || {}, updatedAt: saved?.updated_at || null, updatedBy: saved?.updated_by || null,
-    defaults: LINK_DEFAULTS, codes, referrals, totals, applySite: applySite() };
+    defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes, referrals, totals, applySite: applySite() };
 }
 
 export async function referralLinksSettings(body, user) {
@@ -759,14 +763,19 @@ export async function referralCodeCreate(body, user) {
   if (!EMAIL_RE.test(email)) return json({ error: "Enter a valid email address." }, 422);
   const first = String(body.first || "").trim().slice(0, 80);
   const last = String(body.last || "").trim().slice(0, 80);
+  const kind = cleanKind(body.kind);
+  const org = String(body.org || "").trim().slice(0, 120) || null;
+  const notes = String(body.notes || "").trim().slice(0, 500) || null;
+  const com = cleanCommission(body.commissionType, body.commissionValue);
+  if (com.error) return json({ error: com.error }, 422);
   const have = (await db().query(`SELECT * FROM referral_codes WHERE lower(email) = $1`, [email]))[0];
   let row = have;
   if (have && !have.active) row = (await db().query(`UPDATE referral_codes SET active = true WHERE code = $1 RETURNING *`, [have.code]))[0];
   for (let i = 0; !row && i < 6; i++) {
     row = (await db().query(
-      `INSERT INTO referral_codes (code, email, first_name, last_name, basis, created_by) VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT DO NOTHING RETURNING *`,
-      [newCode(first), email, first || null, last || null, `Added by ${user.actor || user.email}`, user.actor || user.email]))[0];
+      `INSERT INTO referral_codes (code, email, first_name, last_name, basis, created_by, referrer_kind, org_name, commission_type, commission_value, notes)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING RETURNING *`,
+      [newCode(first || org), email, first || null, last || null, `Added by ${user.actor || user.email}`, user.actor || user.email, kind, org, com.type, com.value, notes]))[0];
     if (!row) row = (await db().query(`SELECT * FROM referral_codes WHERE lower(email) = $1`, [email]))[0];
   }
   if (!row) return json({ error: "Couldn't create a code. Try again." }, 500);
@@ -776,6 +785,23 @@ export async function referralCodeCreate(body, user) {
     sent = r.status === 200 ? "sent" : (await r.json().catch(() => ({}))).error || "not sent";
   }
   return json({ ok: true, code: row, existed: !!have, sent });
+}
+
+/** Change a referrer's type, agency, name or commission override. */
+export async function referralCodeEdit(body, user) {
+  if (!canDecide(user)) return json({ error: "This needs the admin or admissions role." }, 403);
+  const code = cleanCode(body.code);
+  const com = cleanCommission(body.commissionType, body.commissionValue);
+  if (com.error) return json({ error: com.error }, 422);
+  const rows = await db().query(
+    `UPDATE referral_codes SET referrer_kind = $2, org_name = $3, first_name = COALESCE($4, first_name), last_name = COALESCE($5, last_name),
+        commission_type = $6, commission_value = $7, notes = $8 WHERE code = $1 RETURNING *`,
+    [code, cleanKind(body.kind), String(body.org || "").trim().slice(0, 120) || null, String(body.first || "").trim() || null,
+      String(body.last || "").trim() || null, com.type, com.value, String(body.notes || "").trim().slice(0, 500) || null]);
+  if (!rows[0]) return json({ error: "Unknown code." }, 404);
+  // Friends still in progress pick up the type (rewards already due keep their amount).
+  await db().query(`UPDATE referrals SET referrer_kind = $2 WHERE source = 'link' AND ref_code = $1 AND reward_status = 'none'`, [code, rows[0].referrer_kind]);
+  return json({ ok: true, code: rows[0] });
 }
 
 export async function referralCodeUpdate(body, user) {
