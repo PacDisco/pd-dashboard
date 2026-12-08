@@ -53,3 +53,47 @@ What pd-apply needs, and what the dashboard already expects:
   re-run the HubSpot sync. The dashboard's **Resend** button calls this.
 - Use the attribution kit on `/refer` exactly as on the quiz. It's stored on
   the row and describes the **referrer's** visit.
+
+# Referral links (students and alumni)
+
+Each student or alum gets a personal link like `apply.pacificdiscovery.org/r/sam-k7q2`.
+Managed at **Apply Form → Referral form → Referral links** (`/apply-form/referral.html#links`).
+The pages and logic live in pd-apply (`_lib/referral-links.mjs`); this dashboard
+edits the rewards and wording, lists everyone, and records payouts.
+
+## Set-up
+
+1. Run `MIGRATION-referral-links.sql` in Neon, after `MIGRATION-referral.sql`. It's idempotent.
+2. Open **Referral form → HubSpot → Set up HubSpot properties & association label**.
+   This adds `pd_referral_code` and `pd_referred_by_code` alongside the existing
+   `pd_referred_by*` properties and the "Referred by" contact↔contact label.
+3. Open **Referral links → Rewards & wording**. Set the referrer reward, the friend
+   discount and the wording, then save. Changes go live straight away; there is no publish step.
+4. Deploy pd-apply. Then send students to `https://apply.pacificdiscovery.org/referrals`.
+
+## How it works
+
+| Step | What happens |
+|---|---|
+| Student asks for a link at `/referrals` | They qualify if their HubSpot deal is at **Deposit Paid** or later in a PD program pipeline (Summer, Fall/Spring Semester, Fall/Spring Mini Semester). PD Applications, lost and cancelled deals don't count. A parent on the deal (Parent label only) doesn't count. A deposit on their pd-apply application also counts. If they qualify, they get a 30-minute sign-in email. If not, they get an email saying we couldn't find their trip, with reply-to admissions. The page shows the same message either way, so it never reveals who is a student. |
+| Their page | Shows their link, an editable share message (WhatsApp, text, email, copy), visits, the friends they've referred (first name + initial) and reward status. The session lasts 30 days. |
+| Friend opens `/r/<code>` | The invite page shows the friend discount and stores the code in the `pd_ref` cookie (`.pacificdiscovery.org`, 90 days, most recent link wins). Its buttons carry `utm_medium=referral`, so the HubSpot source is **Referrals**. |
+| Friend takes the quiz or starts an application | A row is added to `referrals` (`source = 'link'`). The application is marked `enrolment.referral`, which **turns off the pay-in-full discount** (on the acceptance page, in the emails, and for paying the balance off early). The two-instalment discount still applies. The friend's contact gets `pd_referred_by`, `pd_referred_by_email`, `pd_referred_by_code`, `pd_referral_date` and `pd_referral_details`, and is associated to the referrer ("Referred by"). The referrer gets `pd_referral_code` and a line in `pd_referrals_made`. If an application was started, admissions is emailed to **take the friend discount off the HubSpot deal** before accepting them. Nothing changes the deal amount automatically. |
+| Friend pays the deposit | Shown as **Enrolled (deposit paid)**. No reward yet. |
+| Friend's tuition is paid in full | The hourly run in pd-apply (or **Check for new payments now**) marks the reward **Due**, emails admissions, and (if switched on) emails the referrer. Paid in full means pd-apply has no payments left open, or the friend's HubSpot deal is at **Closed Won**, or the payments logged on the deal add up to its amount. |
+| You pay the reward | Pay it outside the dashboard (Wise, gift card, trip credit). Then use **Mark paid** to record the amount, a note and who paid it. **Won't pay** needs a reason. |
+
+## Rules built in
+
+- No self-referrals.
+- One referrer per friend. A second link for the same friend is recorded as "Referred by someone else first" and never rewarded.
+- "Already a contact" flags friends who were in HubSpot before they used the link. Check that they're really new before paying.
+- An existing `pd_referred_by_email` on a contact is never overwritten.
+- **Turn off** stops a link working and signs that person out.
+- **Give someone a link** creates a link for anyone, for example an alum using a different email. **Email link** sends them a sign-in that lasts 7 days.
+
+## Tests
+
+`node test/referral-links.test.mjs` (API, needs TEST_PG_URL) and
+`node test/referral-links.smoke.mjs` (the tab in Chromium). The pinned
+`apply-form/referral-links-kit.mjs` comes from pd-apply. Run `npm run sync:form-kit`.

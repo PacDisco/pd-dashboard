@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Referral Form — Pacific Discovery</title>
-<meta name="description" content="Edit the referral form at apply.pacificdiscovery.org/refer and see every referral and who made it.">
+<meta name="description" content="Edit the referral form at apply.pacificdiscovery.org/refer, manage students' personal referral links and rewards, and see every referral and who made it.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -170,6 +170,18 @@ dialog::backdrop{background:rgba(20,30,35,.45)}
 .flow .box{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:#fafbfb}
 .flow .box strong{display:block;color:var(--ink)}
 @media (max-width:700px){.flow{grid-template-columns:1fr}}
+/* referral links */
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:18px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.kpi b{display:block;font-size:24px;color:var(--ink);line-height:1.15;font-variant-numeric:tabular-nums}
+.kpi span{font-size:12px;color:var(--muted)}
+.kpi--due{border-color:#f0d2a0;background:var(--warn-bg)}
+.kpi--due b{color:var(--warn)}
+.subtabs{display:flex;gap:6px;margin:0 0 12px;flex-wrap:wrap}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+.code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;background:#f1f3f4;border-radius:4px;padding:1px 6px;color:var(--ink)}
+.prev{border:1px dashed #cfd7da;border-radius:10px;padding:12px 14px;background:#fafbfb;font-size:13px;margin-bottom:14px}
+.prev h4{margin:0 0 6px;font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
 .chan{display:inline-block;font-size:12px;border-radius:999px;padding:2px 9px;background:var(--soft);color:var(--teal-dk);font-weight:600}
 </style>
 </head>
@@ -191,6 +203,7 @@ dialog::backdrop{background:rgba(20,30,35,.45)}
   <button role="tab" data-tab="wording" aria-selected="false">Wording</button>
   <button role="tab" data-tab="hubspot" aria-selected="false">HubSpot</button>
   <button role="tab" data-tab="referrals" aria-selected="false">Referrals</button>
+  <button role="tab" data-tab="links" aria-selected="false">Referral links</button>
 </nav>
 <div id="notices"></div>
 <main id="app"><div class="loading">Loading…</div></main>

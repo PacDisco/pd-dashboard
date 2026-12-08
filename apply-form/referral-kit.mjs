@@ -42,6 +42,9 @@ export const REFERRAL_PROPERTIES = [
   { name: 'pd_referral_date', label: 'PD referral date', type: 'date', fieldType: 'date' },
   { name: 'pd_referral_details', label: 'PD referral details', fieldType: 'textarea' },
   { name: 'pd_referrals_made', label: 'PD referrals made', fieldType: 'textarea' },
+  // Referral links (pd-apply /referrals): the referrer's own code, and the code a friend came through.
+  { name: 'pd_referral_code', label: 'PD referral link code' },
+  { name: 'pd_referred_by_code', label: 'PD referred by (link code)' },
 ];
 
 const norm = (s) => String(s ?? '').trim().toLowerCase();

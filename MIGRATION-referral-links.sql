@@ -1,0 +1,72 @@
+-- MIGRATION-referral-links.sql
+--
+-- Personal referral links for Pacific Discovery students and alumni
+-- (apply.pacificdiscovery.org/referrals → apply.pacificdiscovery.org/r/<code>).
+-- Idempotent — safe to re-run in the Neon SQL editor.
+-- Run AFTER MIGRATION-apply.sql, MIGRATION-quiz.sql and MIGRATION-referral.sql.
+--
+-- Referrals made through a link land in the same `referrals` table as the
+-- /refer form (source = 'link'), so the dashboard's Referrals tab shows both.
+
+-- One personal code per verified student / alum.
+CREATE TABLE IF NOT EXISTS referral_codes (
+  code                TEXT PRIMARY KEY,              -- lowercase, e.g. 'sam-k7q2'
+  email               TEXT NOT NULL,
+  first_name          TEXT,
+  last_name           TEXT,
+  hubspot_contact_id  TEXT,
+  basis               TEXT,                          -- why they qualified, e.g. 'Fall Semester · Deposit Paid/Customer' or 'Added by Jake'
+  created_by          TEXT NOT NULL DEFAULT 'self',  -- 'self' (verified by email) or the dashboard user who added them
+  active              BOOLEAN NOT NULL DEFAULT true,
+  clicks              INTEGER NOT NULL DEFAULT 0,    -- invite page views
+  last_click_at       TIMESTAMPTZ,
+  last_login_at       TIMESTAMPTZ,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS referral_codes_email_idx ON referral_codes (lower(email));
+
+-- Email sign-in for the "get your link" page: a one-time link (kind 'login',
+-- 30 minutes), exchanged for a session (kind 'session', 30 days). Only hashes
+-- are stored.
+CREATE TABLE IF NOT EXISTS referral_logins (
+  token_hash  TEXT PRIMARY KEY,
+  kind        TEXT NOT NULL,                         -- 'login' | 'session'
+  email       TEXT NOT NULL,
+  code        TEXT REFERENCES referral_codes(code) ON DELETE CASCADE,
+  expires_at  TIMESTAMPTZ NOT NULL,
+  used_at     TIMESTAMPTZ,
+  ip          TEXT,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS referral_logins_email_idx ON referral_logins (lower(email), created_at DESC);
+CREATE INDEX IF NOT EXISTS referral_logins_ip_idx    ON referral_logins (ip, created_at DESC);
+
+-- Reward amounts and wording, edited in the dashboard (Referral Form → Referral links).
+CREATE TABLE IF NOT EXISTS referral_settings (
+  id          TEXT PRIMARY KEY,                      -- 'pd'
+  settings    JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_by  TEXT
+);
+INSERT INTO referral_settings (id, settings) VALUES ('pd', '{}'::jsonb) ON CONFLICT (id) DO NOTHING;
+
+-- Link referrals reuse `referrals`. New columns (NULL / defaults for form referrals).
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS source            TEXT NOT NULL DEFAULT 'form';  -- 'form' | 'link'
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS ref_code          TEXT;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS application_id    UUID;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS quiz_response_id  UUID;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS stage             TEXT;     -- 'lead' | 'applied' | 'application complete' | 'enrolled' (deposit) | 'paid in full' | 'withdrawn' | 'duplicate'
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS stage_at          TIMESTAMPTZ;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS reward_status     TEXT NOT NULL DEFAULT 'none';  -- 'none' | 'due' | 'paid' | 'void'
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS reward_amount     NUMERIC(10,2);  -- snapshot of the referrer reward when it became due
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS friend_discount   NUMERIC(10,2);  -- snapshot of the friend's discount when linked
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS reward_due_at     TIMESTAMPTZ;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS reward_paid_at    TIMESTAMPTZ;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS reward_paid_by    TEXT;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS reward_note       TEXT;
+ALTER TABLE referrals ADD COLUMN IF NOT EXISTS checked_at        TIMESTAMPTZ;    -- last time the hourly sweep looked at it
+
+-- One link referral per (code, friend).
+CREATE UNIQUE INDEX IF NOT EXISTS referrals_link_unique ON referrals (ref_code, lower(referred_email)) WHERE source = 'link';
+CREATE INDEX IF NOT EXISTS referrals_code_idx   ON referrals (ref_code) WHERE ref_code IS NOT NULL;
+CREATE INDEX IF NOT EXISTS referrals_reward_idx ON referrals (reward_status) WHERE source = 'link';

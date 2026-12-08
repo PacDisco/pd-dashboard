@@ -22,6 +22,14 @@
 //   GET  referrals ?q=&type=          → { referrals, counts }   (?form=referral is the editor)
 //   POST referral-resync { id }        re-run the HubSpot sync via pd-apply
 //   POST referral-hubspot-setup        create the pd_referral* properties + "Referred by" association
+//   GET  referral-links                → { settings, defaults, codes, referrals, totals }  (personal referral links)
+//   POST referral-links-settings { settings }          reward amounts + wording (publish role)
+//   POST referral-code-create { email, first, last, send }  give someone a link by hand (admin/admissions)
+//   POST referral-code-update { code, active }         turn a link off / on (admin/admissions)
+//   POST referral-code-send   { code }                 email them their link via pd-apply (admin/admissions)
+//   POST referral-reward      { id, status, note }     mark a reward paid / due / void (admin/admissions)
+//   POST referral-links-sweep                          check every referred friend now, via pd-apply
+//   POST referral-check       { email }                would this email qualify for a link? via pd-apply
 //   GET  quiz-programs                → { programs: [{ slug, name, status, url }] }  (program pages for the quiz result picker)
 //   POST jotform-add { step, field }  create the question in the Jotform form → { qid, name }
 //   GET  applications ?status=&q=&limit=
@@ -48,6 +56,7 @@ import { lintQuiz, QUIZ_FORM_ID } from "../../apply-form/quiz-kit.mjs";
 import { checkResultPrograms, programUrl } from "../../apply-form/quiz-programs.mjs";
 import { htmlToTerms, TERMS_DOC_ID } from "../../apply-form/terms-kit.mjs";
 import { lintReferral, REFERRAL_FORM_ID, REFERRAL_PROPERTIES, DEFAULT_ASSOCIATION_LABEL } from "../../apply-form/referral-kit.mjs";
+import { DEFAULT_SETTINGS as LINK_DEFAULTS, mergeSettings as mergeLinkSettings, cleanSettings as cleanLinkSettings, newCode, cleanCode } from "../../apply-form/referral-links-kit.mjs";
 
 export const FORM_ID = "pd-application";
 // ?form=quiz / ?form=referral (GET) or { form: "quiz" | "referral" } (POST)
@@ -176,6 +185,7 @@ export default async (req, context, deps = {}) => {
       if (action === "quiz-responses") return json(await listQuizResponses(url));
       if (action === "quiz-programs") return json(await listQuizPrograms());
       if (action === "referrals") return json(await listReferrals(url));
+      if (action === "referral-links") return json(await referralLinks(url));
       if (action === "email-metrics") return await applyGet("email-metrics", { since: url.searchParams.get("since") || "", until: url.searchParams.get("until") || "" });
       if (action === "email-history") return await applyGet("email-history", { id: url.searchParams.get("id") || "" });
       if (action === "terms") return json(await termsGet());
@@ -195,6 +205,13 @@ export default async (req, context, deps = {}) => {
       case "quiz-resync": return await quizResync(body);
       case "referral-resync": return await referralResync(body);
       case "referral-hubspot-setup": return await referralHubspotSetup(user);
+      case "referral-links-settings": return await referralLinksSettings(body, user);
+      case "referral-code-create": return await referralCodeCreate(body, user);
+      case "referral-code-update": return await referralCodeUpdate(body, user);
+      case "referral-code-send": return await referralLinkService("send-link", { code: body.code }, user);
+      case "referral-reward": return await referralReward(body, user);
+      case "referral-links-sweep": return await referralLinkService("sweep", {}, user);
+      case "referral-check": return await referralLinkService("check", { email: body.email }, user);
       case "hubspot-form-create": return await hubspotFormCreate(body);
       case "jotform-add": return await jotformAdd(body);
       case "resync": return await resync(body);
@@ -670,6 +687,140 @@ async function referralResync({ id }) {
   if (!r.ok) return json({ error: data.error || `pd-apply returned ${r.status}` }, 502);
   const [row] = await db().query(`SELECT id, referrer_contact_id, referred_contact_id, sync FROM referrals WHERE id = $1`, [id]);
   return json({ ok: true, result: data.result, referral: row || null });
+}
+
+// ── personal referral links (MIGRATION-referral-links.sql; pd-apply /referrals, /r/<code>) ──
+
+const MIGRATION_HINT = "Run MIGRATION-referral-links.sql in Neon to set up referral links.";
+const missingTable = (err) => /referral_codes|referral_settings|referral_logins|column .* does not exist/.test(String(err?.message || ""));
+
+/** Everything the "Referral links" tab shows. */
+export async function referralLinks(url) {
+  const q = String(url?.searchParams?.get("q") || "").trim().toLowerCase();
+  const like = `%${q.replace(/[%_]/g, "")}%`;
+  let saved; let codes; let referrals;
+  try {
+    saved = (await db()`SELECT settings, updated_at, updated_by FROM referral_settings WHERE id = 'pd'`)[0] || null;
+    codes = await db().query(
+      `SELECT c.code, c.email, c.first_name, c.last_name, c.hubspot_contact_id, c.basis, c.created_by, c.active, c.clicks,
+              c.last_click_at, c.last_login_at, c.created_at,
+              count(r.id) FILTER (WHERE r.stage IS DISTINCT FROM 'duplicate')::int AS referred,
+              count(r.id) FILTER (WHERE r.stage IN ('enrolled', 'paid in full'))::int AS enrolled,
+              coalesce(sum(r.reward_amount) FILTER (WHERE r.reward_status = 'paid'), 0)::float AS paid
+         FROM referral_codes c LEFT JOIN referrals r ON r.source = 'link' AND r.ref_code = c.code
+        WHERE ($1 = '%%' OR lower(c.email) LIKE $1 OR c.code LIKE $1 OR lower(coalesce(c.first_name,'') || ' ' || coalesce(c.last_name,'')) LIKE $1)
+        GROUP BY c.code ORDER BY max(r.created_at) DESC NULLS LAST, c.created_at DESC LIMIT 500`, [like]);
+    referrals = await db().query(
+      `SELECT id, ref_code, referrer_email, referrer_first_name, referrer_last_name, referred_email, referred_first_name, referred_last_name,
+              referred_contact_id, referrer_contact_id, referred_existed, application_id, quiz_response_id, stage, stage_at,
+              reward_status, reward_amount, friend_discount, reward_due_at, reward_paid_at, reward_paid_by, reward_note, sync, created_at
+         FROM referrals WHERE source = 'link'
+          AND ($1 = '%%' OR lower(referred_email) LIKE $1 OR lower(referrer_email) LIKE $1 OR ref_code LIKE $1
+               OR lower(coalesce(referred_first_name,'') || ' ' || coalesce(referred_last_name,'')) LIKE $1)
+        ORDER BY (reward_status = 'due') DESC, created_at DESC LIMIT 500`, [like]);
+  } catch (err) {
+    if (missingTable(err)) return { warning: MIGRATION_HINT, settings: mergeLinkSettings({}), defaults: LINK_DEFAULTS, codes: [], referrals: [], totals: {} };
+    throw err;
+  }
+  const totals = (await db().query(
+    `SELECT (SELECT count(*)::int FROM referral_codes WHERE active) AS links,
+            (SELECT coalesce(sum(clicks), 0)::int FROM referral_codes) AS clicks,
+            count(*) FILTER (WHERE stage IS DISTINCT FROM 'duplicate')::int AS referred,
+            count(*) FILTER (WHERE stage IN ('applied', 'application complete', 'enrolled', 'paid in full'))::int AS applied,
+            count(*) FILTER (WHERE stage IN ('enrolled', 'paid in full'))::int AS enrolled,
+            count(*) FILTER (WHERE stage = 'paid in full')::int AS paid_full,
+            count(*) FILTER (WHERE reward_status = 'due')::int AS due,
+            coalesce(sum(reward_amount) FILTER (WHERE reward_status = 'due'), 0)::float AS due_amount,
+            coalesce(sum(reward_amount) FILTER (WHERE reward_status = 'paid'), 0)::float AS paid_amount
+       FROM referrals WHERE source = 'link'`))[0];
+  return { settings: mergeLinkSettings(saved?.settings || {}), saved: saved?.settings || {}, updatedAt: saved?.updated_at || null, updatedBy: saved?.updated_by || null,
+    defaults: LINK_DEFAULTS, codes, referrals, totals, applySite: applySite() };
+}
+
+export async function referralLinksSettings(body, user) {
+  if (!user?.canPublish) return json({ error: "Only a publisher (admin or admissions lead) can change the referral rewards." }, 403);
+  const { settings, errors } = cleanLinkSettings(body.settings || {});
+  if (Object.keys(errors).length) return json({ error: Object.values(errors)[0], errors }, 422);
+  try {
+    const rows = await db().query(
+      `INSERT INTO referral_settings (id, settings, updated_at, updated_by) VALUES ('pd', $1, now(), $2)
+       ON CONFLICT (id) DO UPDATE SET settings = $1, updated_at = now(), updated_by = $2 RETURNING settings, updated_at`,
+      [JSON.stringify(settings), user.actor || user.email]);
+    return json({ ok: true, settings: mergeLinkSettings(rows[0].settings), saved: rows[0].settings, updatedAt: rows[0].updated_at });
+  } catch (err) { if (missingTable(err)) return json({ error: MIGRATION_HINT }, 500); throw err; }
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/** Give someone a link by hand (an alum under another email, a student the check can't see). */
+export async function referralCodeCreate(body, user) {
+  if (!canDecide(user)) return json({ error: "Adding referral links needs the admin or admissions role." }, 403);
+  const email = String(body.email || "").trim().toLowerCase();
+  if (!EMAIL_RE.test(email)) return json({ error: "Enter a valid email address." }, 422);
+  const first = String(body.first || "").trim().slice(0, 80);
+  const last = String(body.last || "").trim().slice(0, 80);
+  const have = (await db().query(`SELECT * FROM referral_codes WHERE lower(email) = $1`, [email]))[0];
+  let row = have;
+  if (have && !have.active) row = (await db().query(`UPDATE referral_codes SET active = true WHERE code = $1 RETURNING *`, [have.code]))[0];
+  for (let i = 0; !row && i < 6; i++) {
+    row = (await db().query(
+      `INSERT INTO referral_codes (code, email, first_name, last_name, basis, created_by) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT DO NOTHING RETURNING *`,
+      [newCode(first), email, first || null, last || null, `Added by ${user.actor || user.email}`, user.actor || user.email]))[0];
+    if (!row) row = (await db().query(`SELECT * FROM referral_codes WHERE lower(email) = $1`, [email]))[0];
+  }
+  if (!row) return json({ error: "Couldn't create a code. Try again." }, 500);
+  let sent = null;
+  if (body.send) {
+    const r = await referralLinkService("send-link", { code: row.code }, user);
+    sent = r.status === 200 ? "sent" : (await r.json().catch(() => ({}))).error || "not sent";
+  }
+  return json({ ok: true, code: row, existed: !!have, sent });
+}
+
+export async function referralCodeUpdate(body, user) {
+  if (!canDecide(user)) return json({ error: "This needs the admin or admissions role." }, 403);
+  const code = cleanCode(body.code);
+  const rows = await db().query(`UPDATE referral_codes SET active = $2 WHERE code = $1 RETURNING code, active`, [code, !!body.active]);
+  if (!rows[0]) return json({ error: "Unknown code." }, 404);
+  if (!body.active) await db().query(`DELETE FROM referral_logins WHERE code = $1`, [code]); // signs them out everywhere
+  return json({ ok: true, ...rows[0] });
+}
+
+const REWARD_STATUSES = ["none", "due", "paid", "void"];
+/** Mark a reward paid (or back to due, or void with a reason). Payment itself happens outside the dashboard. */
+export async function referralReward(body, user) {
+  if (!canDecide(user)) return json({ error: "Marking rewards needs the admin or admissions role." }, 403);
+  const status = String(body.status || "");
+  if (!REWARD_STATUSES.includes(status)) return json({ error: "Unknown reward status." }, 422);
+  const note = String(body.note || "").trim().slice(0, 500);
+  if (status === "void" && !note) return json({ error: "Say why the reward won't be paid." }, 422);
+  const amount = body.amount === undefined || body.amount === "" ? null : Number(body.amount);
+  if (amount !== null && (!Number.isFinite(amount) || amount < 0 || amount > 20000)) return json({ error: "Enter an amount between 0 and 20,000." }, 422);
+  const by = user.actor || user.email;
+  const rows = await db().query(
+    `UPDATE referrals SET reward_status = $2,
+        reward_paid_at = CASE WHEN $2 = 'paid' THEN now() ELSE NULL END,
+        reward_paid_by = CASE WHEN $2 = 'paid' THEN $3 ELSE NULL END,
+        reward_due_at  = CASE WHEN $2 = 'due' THEN COALESCE(reward_due_at, now()) ELSE reward_due_at END,
+        reward_amount  = COALESCE($5::numeric, reward_amount),
+        reward_note    = CASE WHEN $4 <> '' THEN $4 ELSE reward_note END
+      WHERE id = $1 AND source = 'link' RETURNING id, reward_status, reward_amount, reward_paid_at, reward_paid_by, reward_note`,
+    [body.id, status, by, note, amount]);
+  if (!rows[0]) return json({ error: "Referral not found." }, 404);
+  return json({ ok: true, referral: rows[0] });
+}
+
+async function referralLinkService(route, payload, user) {
+  if (!canDecide(user)) return json({ error: "This needs the admin or admissions role." }, 403);
+  const site = applySite();
+  if (!site || !process.env.APPLY_SERVICE_KEY) return json({ error: "Set APPLY_SITE_URL and APPLY_SERVICE_KEY on the dashboard site." }, 500);
+  const r = await fetch(`${site}/api/referral-link/${route}`, {
+    method: "POST", headers: { "Content-Type": "application/json", "x-apply-key": process.env.APPLY_SERVICE_KEY }, body: JSON.stringify(payload),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) return json({ error: data.error || `pd-apply returned ${r.status}` }, r.status === 404 || r.status === 409 ? r.status : 502);
+  return json({ ok: true, ...data });
 }
 
 let _hsFetch = (...a) => fetch(...a);

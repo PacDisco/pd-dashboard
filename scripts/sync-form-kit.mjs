@@ -5,6 +5,7 @@
 //   public/quiz-kit.mjs        → apply-form/quiz-kit.mjs      (quiz scoring / lint)
 //   public/attribution-kit.mjs → apply-form/ and lead-sources/attribution-kit.mjs (channel rules)
 //   public/referral-kit.mjs    → apply-form/referral-kit.mjs  (referral form; skipped until pd-apply has it)
+//   public/referral-links-kit.mjs → apply-form/referral-links-kit.mjs (referral links: rewards + wording)
 //   node scripts/sync-form-kit.mjs ../pd-apply
 // With --check, exits 1 if a pinned copy has drifted.
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -19,6 +20,7 @@ const FILES = [
   ['public/attribution-kit.mjs', '../apply-form/attribution-kit.mjs'],
   ['public/attribution-kit.mjs', '../lead-sources/attribution-kit.mjs'],
   ['public/referral-kit.mjs', '../apply-form/referral-kit.mjs', { optional: true }],
+  ['public/referral-links-kit.mjs', '../apply-form/referral-links-kit.mjs'],
 ];
 let drift = false;
 for (const [from, to, opts = {}] of FILES) {

@@ -8,6 +8,7 @@
 import { esc } from '/apply-form/form-kit.mjs';
 import { lintReferral, CORE_FIELDS, DEFAULT_ASSOCIATION_LABEL } from '/apply-form/referral-kit.mjs';
 import { classify } from '/apply-form/attribution-kit.mjs';
+import { mergeSettings as mergeLinkSettings, fill as fillText, textVars } from '/apply-form/referral-links-kit.mjs';
 
 const API = '/api/apply-forms';
 const SAVE_DELAY = 1200;
@@ -15,7 +16,8 @@ const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const S = { user: null, form: null, draft: null, rev: 0, lint: [], applySite: null, tab: 'form', open: new Set(), hubspot: null,
-  saveTimer: null, saving: false, dirty: false, saveError: null, refs: { q: '', type: '', list: [] } };
+  saveTimer: null, saving: false, dirty: false, saveError: null, refs: { q: '', type: '', list: [] },
+  links: { q: '', view: 'due', data: null, form: null } };
 
 const PAGES = [['referrer', 'About the person referring', 'Their own HubSpot contact is created or updated (with their real Original Source).'],
   ['friend', 'Who they’re referring', 'Becomes a new lead in HubSpot, linked to the referrer as “Referred by”.']];
@@ -117,7 +119,8 @@ async function boot() {
     const out = await api('GET', { action: 'get' });
     S.user = out.user; S.applySite = out.applySite; load(out.form, out.lint);
   } catch (err) { $('#app').innerHTML = `<div class="page"><div class="notice notice--bad">${esc(err.message)}</div></div>`; return; }
-  $$('.tabs [data-tab]').forEach((b) => b.addEventListener('click', () => { S.tab = b.dataset.tab; render(); }));
+  if (location.hash === '#links') S.tab = 'links';
+  $$('.tabs [data-tab]').forEach((b) => b.addEventListener('click', () => { S.tab = b.dataset.tab; history.replaceState(null, '', S.tab === 'links' ? '#links' : location.pathname); render(); }));
   $('#btn-publish').onclick = publish; $('#btn-discard').onclick = discard; $('#btn-versions').onclick = versions;
   window.addEventListener('beforeunload', (e) => { if (S.dirty || S.saving) { e.preventDefault(); e.returnValue = ''; } });
   render();
@@ -126,6 +129,7 @@ async function boot() {
 function render() {
   $$('.tabs [data-tab]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === S.tab)));
   updateChrome();
+  if (S.tab === 'links') return renderLinks();
   if (!S.draft && S.tab !== 'referrals') return renderInit();
   if (S.tab === 'form') return renderForm();
   if (S.tab === 'wording') return renderWording();
@@ -382,6 +386,205 @@ function showReferral(x) {
     <h3>Referrer's first visit</h3>${touch(a.first)}<h3>Latest visit before referring</h3>${touch(a.last)}
     <h3>HubSpot</h3><dt>Sync</dt><dd>${esc(JSON.stringify(x.sync || {}, null, 1))}</dd></dl></div>`);
   d.querySelector('[data-x]').onclick = () => d.close();
+}
+
+// ── referral links (students' personal links + rewards) ─────────────────────
+// Data: GET ?action=referral-links. Links are made at apply.pacificdiscovery.org/referrals;
+// friends land on /r/<code>. Rewards become "due" when the friend's deposit is paid
+// (pd-apply's hourly sweep); they're paid outside the dashboard and marked here.
+const usd = (n) => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2 }).format(Number(n) || 0);
+const when = (d) => (d ? new Date(d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '—');
+const STAGES = { lead: ['Interested', 'chip--draft'], applied: ['Started application', 'chip--info'], 'application complete': ['Applied', 'chip--info'], enrolled: ['Enrolled (deposit paid)', 'chip--info'], 'paid in full': ['Paid in full', 'chip--live'], withdrawn: ['Withdrawn', 'chip--draft'], duplicate: ['Referred by someone else first', 'chip--bad'] };
+const REWARDS = { none: ['Not yet', 'chip--draft'], due: ['Due', 'chip--changes'], paid: ['Paid', 'chip--live'], void: ['Won’t pay', 'chip--bad'] };
+const chipFor = (map, k) => { const [l, c] = map[k] || [k || '—', 'chip--draft']; return `<span class="chip ${c}">${esc(l)}</span>`; };
+const hsUrl = (id) => `https://app.hubspot.com/contacts/3855728/record/0-1/${encodeURIComponent(id)}`;
+const linkUrl = (code) => `${S.links.data?.applySite || 'https://apply.pacificdiscovery.org'}/r/${code}`;
+const canDecide = () => !!S.user?.canDecide;
+
+async function renderLinks({ reload = true } = {}) {
+  const L = S.links;
+  if (reload || !L.data) {
+    if (!L.data) $('#app').innerHTML = '<div class="loading">Loading…</div>';
+    try { L.data = await api('GET', { action: 'referral-links', q: L.q }); }
+    catch (err) { $('#app').innerHTML = `<div class="page"><div class="notice notice--bad">${esc(err.message)}</div></div>`; return; }
+  }
+  const d = L.data; const t = d.totals || {};
+  const due = d.referrals.filter((r) => r.reward_status === 'due');
+  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['settings', 'Rewards & wording']];
+  $('#app').innerHTML = `<div class="page">
+    ${d.warning ? `<div class="notice notice--warn" style="border-radius:10px;margin-bottom:14px">${esc(d.warning)}</div>` : ''}
+    <div class="kpis">
+      <div class="kpi"><b>${t.links || 0}</b><span>active links</span></div>
+      <div class="kpi"><b>${t.clicks || 0}</b><span>invite page visits</span></div>
+      <div class="kpi"><b>${t.referred || 0}</b><span>friends referred</span></div>
+      <div class="kpi"><b>${t.applied || 0}</b><span>started an application</span></div>
+      <div class="kpi"><b>${t.enrolled || 0}</b><span>enrolled</span></div>
+      <div class="kpi"><b>${t.paid_full || 0}</b><span>paid in full</span></div>
+      <div class="kpi${t.due ? ' kpi--due' : ''}"><b>${usd(t.due_amount || 0)}</b><span>${t.due || 0} reward${t.due === 1 ? '' : 's'} to pay</span></div>
+      <div class="kpi"><b>${usd(t.paid_amount || 0)}</b><span>rewards paid</span></div>
+    </div>
+    <div class="filters">${views.map(([k, l]) => `<button class="chipbtn" data-view="${k}" aria-pressed="${L.view === k}">${esc(l)}</button>`).join('')}
+      ${L.view !== 'settings' ? `<input class="inp" id="lq" placeholder="Search name, email or code" value="${esc(L.q)}" style="max-width:280px;margin-left:auto">` : ''}</div>
+    <div id="lbody"></div></div>`;
+  $$('[data-view]').forEach((b) => b.onclick = () => { L.view = b.dataset.view; renderLinks({ reload: false }); });
+  let qt; $('#lq')?.addEventListener('input', (e) => { clearTimeout(qt); qt = setTimeout(() => { L.q = e.target.value; renderLinks(); }, 400); });
+  if (L.view === 'settings') return linksSettings();
+  if (L.view === 'people') return linksPeople();
+  return linksFriends(L.view === 'due' ? due : d.referrals, L.view === 'due');
+}
+
+function linksFriends(list, dueOnly) {
+  const body = $('#lbody');
+  const sweep = `<button class="btn btn--sm" type="button" id="sweep" title="pd-apply checks every friend hourly. This runs the check now.">Check for new payments now</button>`;
+  if (!list.length) {
+    body.innerHTML = `<div class="panel">${dueOnly ? 'No rewards to pay right now. A reward shows up here when a referred friend’s tuition is paid in full.' : S.links.q ? 'No referred friends match.' : 'No one has come through a referral link yet.'}<div class="acts">${sweep}</div></div>`;
+  } else {
+    body.innerHTML = `<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Referred</th><th>Friend</th><th>Referred by</th><th>Where they're at</th><th class="num">Friend discount</th><th>Reward</th><th></th></tr></thead><tbody>
+      ${list.map((r) => `<tr data-id="${r.id}">
+        <td>${when(r.created_at)}</td>
+        <td><div class="nm">${esc(full(r.referred_first_name, r.referred_last_name))}</div><div class="em">${esc(r.referred_email)}${r.referred_contact_id ? ` · <a href="${hsUrl(r.referred_contact_id)}" target="_blank" rel="noopener">HubSpot ↗</a>` : ''}</div>${r.referred_existed ? '<span class="chip chip--info" title="Already in HubSpot before they used the link — check they’re really new">already a contact</span>' : ''}</td>
+        <td><div class="nm">${esc(full(r.referrer_first_name, r.referrer_last_name))}</div><div class="em">${esc(r.referrer_email)}</div><span class="code">${esc(r.ref_code)}</span></td>
+        <td>${chipFor(STAGES, r.stage)}<div class="em">${r.stage_at ? `since ${when(r.stage_at)}` : ''}</div>${r.sync?.referred && !r.sync.referred.ok ? `<div><span class="chip chip--bad" title="${esc(r.sync.referred.error || '')}">HubSpot not linked</span></div>` : ''}</td>
+        <td class="num">${r.friend_discount != null ? usd(r.friend_discount) : '—'}</td>
+        <td>${chipFor(REWARDS, r.reward_status)} ${r.reward_amount != null ? `<strong>${usd(r.reward_amount)}</strong>` : ''}
+          ${r.reward_status === 'paid' ? `<div class="em">${when(r.reward_paid_at)}${r.reward_paid_by ? ` · ${esc(r.reward_paid_by)}` : ''}</div>` : ''}
+          ${r.reward_note ? `<div class="em">${esc(r.reward_note)}</div>` : ''}</td>
+        <td style="white-space:nowrap">${!canDecide() ? '' : r.reward_status === 'due' ? '<button class="btn btn--sm btn--primary" data-paid>Mark paid</button> <button class="btn btn--sm" data-void>Won’t pay</button>'
+          : r.reward_status === 'paid' || r.reward_status === 'void' ? '<button class="btn btn--sm" data-undo>Back to due</button>' : r.stage !== 'duplicate' ? '<button class="btn btn--sm" data-void>Won’t pay</button>' : ''}</td></tr>`).join('')}
+      </tbody></table></div><div class="acts">${sweep}</div>`;
+    $$('tr[data-id]', body).forEach((tr) => {
+      const r = list.find((x) => x.id === tr.dataset.id);
+      tr.querySelector('[data-paid]')?.addEventListener('click', () => rewardDialog(r, 'paid'));
+      tr.querySelector('[data-void]')?.addEventListener('click', () => rewardDialog(r, 'void'));
+      tr.querySelector('[data-undo]')?.addEventListener('click', () => rewardDialog(r, 'due'));
+    });
+  }
+  $('#sweep').onclick = async (e) => {
+    if (!canDecide()) return toast('This needs the admin or admissions role.');
+    e.target.disabled = true; e.target.textContent = 'Checking…';
+    try { const o = await api('POST', {}, { action: 'referral-links-sweep' }); const x = o.result || {}; toast(`Checked ${x.checked || 0}. ${x.due || 0} new reward${x.due === 1 ? '' : 's'} due.`); renderLinks(); }
+    catch (err) { toast(esc(err.message), 7000); e.target.disabled = false; e.target.textContent = 'Check for new payments now'; }
+  };
+}
+
+function rewardDialog(r, status) {
+  const name = full(r.referrer_first_name, r.referrer_last_name);
+  const title = status === 'paid' ? `Mark ${name}'s reward paid` : status === 'void' ? 'Don’t pay this reward' : 'Move back to due';
+  const intro = status === 'paid' ? `Pay ${name} (${r.referrer_email}) first. This only records that it's been paid.`
+    : status === 'void' ? `${name} won't be paid for referring ${full(r.referred_first_name, r.referred_last_name)}. Say why, so the next person knows.` : 'The reward goes back on the "to pay" list.';
+  const d = openDialog(`<div class="dlg-head"><h2 class="serif">${esc(title)}</h2></div><div class="dlg-body"><p>${esc(intro)}</p>
+    ${status === 'paid' ? `<div class="field"><label for="rw-amt">Amount paid (USD)</label><input type="number" id="rw-amt" min="0" step="1" value="${esc(r.reward_amount ?? '')}"></div>` : ''}
+    <div class="field"><label for="rw-note">${status === 'void' ? 'Reason (required)' : status === 'paid' ? 'How it was paid (optional)' : 'Note (optional)'}</label><input type="text" id="rw-note" placeholder="${status === 'paid' ? 'e.g. Wise transfer 12 Dec, or $500 trip credit' : status === 'void' ? 'e.g. Already applying before the referral' : ''}"></div>
+    <div class="acts"><button class="btn" data-x>Cancel</button><button class="btn ${status === 'void' ? 'btn--danger' : 'btn--primary'}" data-ok>${status === 'paid' ? 'Mark paid' : status === 'void' ? 'Don’t pay' : 'Move back'}</button></div></div>`);
+  d.querySelector('[data-x]').onclick = () => d.close();
+  d.querySelector('[data-ok]').onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      await api('POST', {}, { action: 'referral-reward', id: r.id, status, note: $('#rw-note').value, amount: status === 'paid' ? $('#rw-amt').value : undefined });
+      d.close(); toast(status === 'paid' ? 'Marked paid.' : 'Saved.'); renderLinks();
+    } catch (err) { toast(esc(err.message), 7000); e.target.disabled = false; }
+  };
+}
+
+function linksPeople() {
+  const codes = S.links.data.codes;
+  $('#lbody').innerHTML = `
+    <div class="panel"><h2 class="serif">Give someone a link</h2>
+      <p class="sub">Students and alumni get their own link at <a href="${esc(S.links.data.applySite || 'https://apply.pacificdiscovery.org')}/referrals" target="_blank" rel="noopener">apply.pacificdiscovery.org/referrals</a> when their HubSpot deal is at Deposit Paid or later. Add anyone the check can't see here, e.g. an alum using a new email.</p>
+      <div class="row2" style="grid-template-columns:2fr 1fr 1fr auto;align-items:end">
+        <div class="field"><label for="nc-email">Email</label><input type="email" id="nc-email" placeholder="alum@example.com"></div>
+        <div class="field"><label for="nc-first">First name</label><input type="text" id="nc-first"></div>
+        <div class="field"><label for="nc-last">Last name</label><input type="text" id="nc-last"></div>
+        <div class="field"><button class="btn btn--primary" type="button" id="nc-go">Create link</button></div></div>
+      <label class="check"><input type="checkbox" id="nc-send" checked><span>Email them their link</span></label>
+      <details class="adv"><summary>Would an email qualify on its own?</summary><div style="display:flex;gap:8px;max-width:520px"><input class="inp" type="email" id="ck-email" placeholder="student@example.com"><button class="btn btn--sm" type="button" id="ck-go">Check</button></div><p class="help" id="ck-out"></p></details></div>
+    ${codes.length ? `<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Referrer</th><th>Link</th><th>Why they have one</th><th class="num">Visits</th><th class="num">Referred</th><th class="num">Enrolled</th><th class="num">Paid</th><th>Status</th><th></th></tr></thead><tbody>
+      ${codes.map((c) => `<tr data-code="${esc(c.code)}"${c.active ? '' : ' class="inactive"'}>
+        <td><div class="nm">${esc(full(c.first_name, c.last_name))}</div><div class="em">${esc(c.email)}${c.hubspot_contact_id ? ` · <a href="${hsUrl(c.hubspot_contact_id)}" target="_blank" rel="noopener">HubSpot ↗</a>` : ''}</div></td>
+        <td><span class="code">${esc(c.code)}</span> <button class="btn btn--link" data-copy>copy</button><div class="em">${c.last_login_at ? `signed in ${when(c.last_login_at)}` : 'not signed in yet'}</div></td>
+        <td><div class="em" style="max-width:220px">${esc(c.basis || '')}</div></td>
+        <td class="num">${c.clicks}</td><td class="num">${c.referred}</td><td class="num">${c.enrolled}</td><td class="num">${c.paid ? usd(c.paid) : '—'}</td>
+        <td>${c.active ? '<span class="chip chip--live">On</span>' : '<span class="chip chip--draft">Off</span>'}</td>
+        <td style="white-space:nowrap">${canDecide() ? `<button class="btn btn--sm" data-send ${c.active ? '' : 'disabled'}>Email link</button> <button class="btn btn--sm${c.active ? ' btn--danger' : ''}" data-toggle>${c.active ? 'Turn off' : 'Turn on'}</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="panel">${S.links.q ? 'No referrers match.' : 'No links yet.'}</div>`}`;
+  $('#nc-go').onclick = async (e) => {
+    if (!canDecide()) return toast('This needs the admin or admissions role.');
+    e.target.disabled = true;
+    try {
+      const o = await api('POST', {}, { action: 'referral-code-create', email: $('#nc-email').value, first: $('#nc-first').value, last: $('#nc-last').value, send: $('#nc-send').checked });
+      toast(`${o.existed ? 'They already had' : 'Created'} <span class="code">${esc(o.code.code)}</span>.${o.sent ? ` Email: ${esc(o.sent)}.` : ''}`, 6000); renderLinks();
+    } catch (err) { toast(esc(err.message), 7000); e.target.disabled = false; }
+  };
+  $('#ck-go').onclick = async (e) => {
+    e.target.disabled = true; $('#ck-out').textContent = 'Checking…';
+    try { const o = await api('POST', {}, { action: 'referral-check', email: $('#ck-email').value }); $('#ck-out').textContent = o.ok ? `Yes: ${o.basis || 'qualifies'}.` : `No: ${o.reason || 'not found'}. Add them above if they should have a link.`; }
+    catch (err) { $('#ck-out').textContent = err.message; } finally { e.target.disabled = false; }
+  };
+  $$('tr[data-code]').forEach((tr) => {
+    const c = codes.find((x) => x.code === tr.dataset.code);
+    tr.querySelector('[data-copy]').onclick = async () => { try { await navigator.clipboard.writeText(linkUrl(c.code)); toast('Link copied.'); } catch { toast(esc(linkUrl(c.code)), 8000); } };
+    tr.querySelector('[data-send]')?.addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      try { const o = await api('POST', {}, { action: 'referral-code-send', code: c.code }); toast(`Sent to ${esc(o.to || c.email)}.`); }
+      catch (err) { toast(esc(err.message), 7000); } finally { e.target.disabled = false; }
+    });
+    tr.querySelector('[data-toggle]')?.addEventListener('click', async (e) => {
+      if (c.active && !(await confirmDialog('Turn this link off?', `${full(c.first_name, c.last_name)}'s link stops working and they're signed out. Friends already referred stay on the list.`, 'Turn off'))) return;
+      e.target.disabled = true;
+      try { await api('POST', {}, { action: 'referral-code-update', code: c.code, active: !c.active }); renderLinks(); }
+      catch (err) { toast(esc(err.message), 7000); e.target.disabled = false; }
+    });
+  });
+}
+
+function linksSettings() {
+  const d = S.links.data;
+  const L = S.links;
+  L.form = { ...(d.saved || {}) };
+  const def = d.defaults || {};
+  const val = (k) => (L.form[k] ?? '');
+  const text = (k, label, help = '', area = true) => `<div class="field"><label for="ls-${k}">${esc(label)}</label>${area
+    ? `<textarea id="ls-${k}" data-k="${k}" placeholder="${esc(def[k] ?? '')}">${esc(val(k))}</textarea>` : `<input type="text" id="ls-${k}" data-k="${k}" value="${esc(val(k))}" placeholder="${esc(def[k] ?? '')}">`}${help ? `<span class="help">${help}</span>` : ''}</div>`;
+  const editable = !!S.user?.canPublish;
+  $('#lbody').innerHTML = `<div class="cols" style="grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr)">
+    <div class="panel"><h2 class="serif">Rewards</h2><p class="sub">Shown to students and friends straight away when you save. Changing an amount doesn't change rewards already due.${d.updatedAt ? ` Last saved ${when(d.updatedAt)}${d.updatedBy ? ` by ${esc(d.updatedBy)}` : ''}.` : ''}</p>
+      <label class="check"><input type="checkbox" data-k="enabled" ${d.settings.enabled ? 'checked' : ''}><span><strong>Referral links are on.</strong> Off: no new sign-ins and invite pages say the link isn't active.</span></label>
+      <div class="row2"><div class="field"><label for="ls-referrerReward">Referrer's reward (USD)</label><input type="number" min="0" step="1" id="ls-referrerReward" data-k="referrerReward" value="${esc(val('referrerReward'))}" placeholder="${esc(def.referrerReward)}"><span class="help">Paid by hand once the friend's tuition is paid in full.</span></div>
+        <div class="field"><label for="ls-friendDiscount">Friend's tuition discount (USD)</label><input type="number" min="0" step="1" id="ls-friendDiscount" data-k="friendDiscount" value="${esc(val('friendDiscount'))}" placeholder="${esc(def.friendDiscount)}"><span class="help">Admissions takes it off the HubSpot deal; you get an email each time. It replaces the pay-in-full discount.</span></div></div>
+      ${text('rewardLabel', 'How the reward is described', 'e.g. <code>{reward} cash or trip credit</code>. {reward} is the amount.', false)}
+      <h3 style="margin:16px 0 8px;font-size:15px">Wording</h3>
+      <p class="help" style="margin:0 0 10px">Placeholders: <code>{reward}</code> <code>{discount}</code> <code>{referrer}</code> (the student's first name + initial, invite page) <code>{link}</code> (their link, share message). Leave a box empty to use the default shown in grey.</p>
+      ${text('referrerIntro', 'Student’s page: intro')}
+      ${text('shareMessage', 'Suggested message they send', 'Must include {link}. Students can edit it before sending.')}
+      ${text('inviteHeadline', 'Invite page: headline', '', false)}
+      ${text('inviteBody', 'Invite page: text')}
+      ${text('smallPrint', 'Small print (both pages)')}
+      <h3 style="margin:16px 0 8px;font-size:15px">Emails</h3>
+      ${text('notifyEmails', 'Send referral alerts to', 'Comma separated. Empty: the admissions alert address (admissions@pacificdiscovery.org).', false)}
+      <label class="check"><input type="checkbox" data-k="emailReferrerOnEnrol" ${d.settings.emailReferrerOnEnrol ? 'checked' : ''}><span>Email the student when their friend enrolls ("your reward is on its way")</span></label>
+      <div class="acts">${editable ? '<button class="btn btn--primary" type="button" id="ls-save">Save</button>' : '<span class="help">Only a publisher (admin or admissions lead) can change these.</span>'}<span class="help" id="ls-err" style="color:var(--bad)"></span></div></div>
+    <div><div class="panel"><h2 class="serif">Preview</h2><p class="sub">With the amounts and wording on the left.</p><div id="ls-prev"></div>
+      <p class="help">Open a real invite page from <em>Referrers &amp; links</em>; add <code>?preview=1</code> so your visit isn't counted.</p></div></div></div>`;
+  const inputs = $$('#lbody [data-k]');
+  inputs.forEach((el) => { if (!editable) el.disabled = true; });
+  const preview = () => {
+    const form = {};
+    inputs.forEach((el) => { form[el.dataset.k] = el.type === 'checkbox' ? el.checked : el.value; });
+    L.form = form;
+    const st = mergeLinkSettings(form);
+    const v = textVars(st, { referrer: 'Sam R.', link: `${d.applySite || 'https://apply.pacificdiscovery.org'}/r/sam-k7q2` });
+    $('#ls-prev').innerHTML = `<div class="prev"><h4>Student's page</h4>${esc(fillText(st.referrerIntro, v))}</div>
+      <div class="prev"><h4>Message they send</h4>${esc(fillText(st.shareMessage, v))}</div>
+      <div class="prev"><h4>Friend's invite page</h4><strong>${esc(fillText(st.inviteHeadline, v))}</strong><br>${esc(fillText(st.inviteBody, v))}${st.friendDiscount > 0 ? `<br><span class="chip chip--live" style="margin-top:6px">${esc(v.discount)} off your tuition</span>` : ''}</div>
+      <div class="prev"><h4>Small print</h4>${esc(fillText(st.smallPrint, v))}</div>`;
+  };
+  inputs.forEach((el) => el.addEventListener('input', preview));
+  preview();
+  $('#ls-save')?.addEventListener('click', async (e) => {
+    e.target.disabled = true; $('#ls-err').textContent = '';
+    try { const o = await api('POST', {}, { action: 'referral-links-settings', settings: L.form }); d.saved = o.saved; d.settings = o.settings; d.updatedAt = o.updatedAt; toast('Saved. Students and friends see the new wording now.'); }
+    catch (err) { $('#ls-err').textContent = err.message; } finally { e.target.disabled = false; }
+  });
 }
 
 boot();
