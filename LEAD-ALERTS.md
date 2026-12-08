@@ -79,7 +79,25 @@ day's worth of old forms and messages.
 - HubSpot private app needs: `conversations.read` (inbox) and read access to
   calls, on top of contacts.
 
+## Texts (Aircall)
+
+Aircall logs every text it sends or receives on the HubSpot contact, as a "communication":
+
+- An incoming one reads "SMS Received from … on <line>".
+- An outgoing one reads "SMS Sent by … on <line> to …".
+
+The scan reads these every 2 minutes. A **received** text raises a **Texted us** alert, with the message itself shown on the card, when either:
+
+- the contact is tagged Pacific Discovery, or
+- the line name matches `LEAD_ALERTS_CALL_LINES`. A number with no contact then shows as "Unknown texter".
+
+The alert closes once we text them back (an "SMS Sent" to the same contact after it), or when Megan taps Contacted. Their own texts moving "last contacted" never close it. WhatsApp messages logged by Aircall work the same way.
+
+Coverage has a **Text message** row that lists incoming texts that got no alert. If the private app lacks access to communications, the Texts source and Coverage show a "HubSpot texts" error; add the scope HubSpot asks for.
+
 ## Not a lead (instructors, staff…)
+
+Inbox mail to **instructors@** and **operations@** never alerts, even from a contact tagged Pacific Discovery. Those inboxes are listed in `LEAD_ALERTS_SKIP_INBOX_IDS`, which defaults to `599175187,543610648`.
 
 Instructors, staff, suppliers and the like aren't leads, so they shouldn't take up the advisor's time or count in the stats.
 

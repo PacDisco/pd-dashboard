@@ -44,7 +44,7 @@ const one = async (t, p) => (await sql.query(t, p))[0];
 // ── fakes ───────────────────────────────────────────────────────────────────
 const hub = { leads: [], contacts: {}, activity: {}, tasks: {}, nextTask: 5000, failTasks: false,
   profile: {}, deals: {}, activityLog: {}, blocked: new Set(),
-  people: {}, threads: [], calls: [], callContact: {}, notes: [] };   // leads: [{id, email, first, last, newAt}]
+  people: {}, threads: [], calls: [], callContact: {}, notes: [], texts: [], textContact: {} };   // leads: [{id, email, first, last, newAt}]
 const pushes = [];
 let pushFail = {};                                       // endpoint → statusCode
 const fetchImpl = async (url, init) => {
@@ -101,6 +101,13 @@ const fetchImpl = async (url, init) => {
   }
   if (url.endsWith("/crm/v3/objects/contacts/batch/read") && body.properties?.includes("recent_conversion_date")) {
     return ok({ results: body.inputs.filter((i) => hub.people[i.id]).map((i) => ({ id: i.id, properties: hub.people[i.id] })) });
+  }
+  if (url.endsWith("/crm/v3/objects/communications/search")) {
+    const since = Number(body.filterGroups[0].filters.find((x) => x.propertyName === "hs_timestamp").value);
+    return ok({ results: hub.texts.filter((t) => Date.parse(t.properties.hs_timestamp) >= since) });
+  }
+  if (url.endsWith("/crm/v4/associations/communications/contacts/batch/read")) {
+    return ok({ results: body.inputs.map((i) => ({ from: { id: i.id }, to: hub.textContact[i.id] ? [{ toObjectId: hub.textContact[i.id] }] : [] })) });
   }
   if (url.includes("/conversations/v3/conversations/channels")) return ok({ results: [{ id: "1007", name: "WhatsApp" }, { id: "1002", name: "EMAIL" }] });
   if (url.includes("/conversations/v3/conversations/threads/")) {
@@ -666,6 +673,7 @@ test("every action alerts: forms (tiered), email replies, inbox messages, missed
   hub.leads.push({ id: "910", email: "don@x.com", first: "Don", last: "Long", newAt: t0 + 2000 });   // a workflow's New lead ping too
   const at = (ms) => new Date(t0 + ms).toISOString();
   hub.threads.push(
+    { id: 76, associatedContactId: 915, inboxId: 599175187, originalChannelId: "1002", latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500) },  // instructors@ inbox: never a lead
     { id: 75, associatedContactId: 916, inboxId: 2, originalChannelId: "1002", latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500) },  // untagged email sender (a vendor)
     { id: 71, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", latestMessageTimestamp: at(1500), latestMessageReceivedTimestamp: at(1500), latestMessageSentTimestamp: at(-60_000) },
     { id: 72, associatedContactId: 915, inboxId: 1, originalChannelId: "1007", latestMessageTimestamp: at(1600), latestMessageReceivedTimestamp: at(1000), latestMessageSentTimestamp: at(1600) },  // we already replied
@@ -866,6 +874,43 @@ test("not a lead: instructors in HubSpot never alert; marking someone closes eve
   assert.equal((await one(`SELECT handled_at FROM lead_alert_events WHERE id = 't:931'`)).handled_at, null, "the sweep leaves a restored lead alone");
   const kept = await LA.dropNotLeads([{ id: "x", email: "cv@x.com", contact_id: "931" }, { id: "y", email: "guide@x.com", contact_id: "930" }]);
   assert.deepEqual(kept.keep.map((c) => c.id), ["x"]);
+});
+
+test("texts: an Aircall SMS a lead sends alerts (with what they said); texting them back closes it; coverage counts texts", async () => {
+  const t0 = Date.now() + 60 * 60_000;
+  const sms = (id, at, html, contact) => { hub.texts.push({ id, properties: { hs_communication_channel_type: "SMS", hs_timestamp: new Date(at).toISOString(), hs_communication_body: html } }); if (contact) hub.textContact[id] = contact; };
+  hub.people["940"] = { email: "chris@x.com", firstname: "Christopher", lastname: "Murphy", phone: "+61 400 000 940", company_tag: "Pacific Discovery" };
+  hub.people["941"] = { email: "pe-kid@x.com", firstname: "Pat", company_tag: "Pure Exploration" };
+  sms("501", t0 + 1000, '<p><span style="color:green">SMS Received</span> from <b>Christopher Murphy</b> on <b>EDA Group - Australia (Mobile)</b></p><p><b>Message:</b> Are we having that chat today?</p><p><b>Status:</b> Received</p><p><a href="x">(See the full conversation)</a></p>', "940");
+  sms("502", t0 + 1000, "<p>SMS Received from Pat on EDA Group - Australia (Mobile)</p><p>Message: hi</p><p>Status: Received</p>", "941");
+  sms("503", t0 + 1000, "<p>SMS Received from +1 555 0950 on Pacific Discovery Admissions | US Toll Free (Call &amp; SMS)</p><p>Message: Is this the gap year place?</p><p>Status: Received</p>", null);
+  sms("504", t0 + 500, "<p>SMS Sent by Megan on EDA Group - Australia (Mobile) to Christopher Murphy</p><p>Message: Hi Chris</p><p>Status: delivered</p>", "940");
+  let r = await LA.runScan({ log: quiet, now: t0 + 2000 });
+  assert.deepEqual(r.errors, []);
+  assert.ok(r.newIds.includes("text:501") && r.newIds.includes("text:503"), JSON.stringify(r.newIds));
+  assert.ok(!r.newIds.includes("text:502"), "another brand's texter");
+  assert.ok(!r.newIds.includes("text:504"), "our own texts never alert");
+  const ev = await one(`SELECT * FROM lead_alert_events WHERE id = 'text:501'`);
+  assert.equal(ev.type, "text");
+  assert.equal(ev.name, "Christopher Murphy");
+  assert.equal(ev.detail, "“Are we having that chat today?” · EDA Group - Australia (Mobile)");
+  assert.equal((await one(`SELECT name FROM lead_alert_events WHERE id = 'text:503'`)).name, "Unknown texter");
+  // His own text moving "last contacted" doesn't close it.
+  hub.activity["940"] = { notes_last_contacted: new Date(t0 + 1000 + 120_000).toISOString(), hs_lead_status: "NEW" };
+  await LA.runScan({ log: quiet, now: t0 + 3000 });
+  assert.equal((await one(`SELECT handled_at FROM lead_alert_events WHERE id = 'text:501'`)).handled_at, null);
+  // Texting him back closes it.
+  sms("505", t0 + 4000, "<p>SMS Sent by Megan on EDA Group - Australia (Mobile) to Christopher Murphy</p><p>Message: Yes, call you soon</p><p>Status: delivered</p>", "940");
+  r = await LA.runScan({ log: quiet, now: t0 + 5000 });
+  assert.deepEqual(r.errors, []);
+  const closed = await one(`SELECT * FROM lead_alert_events WHERE id = 'text:501'`);
+  assert.equal(closed.handled_how, "Texted back");
+  assert.equal(closed.handled_at.toISOString(), new Date(t0 + 4000).toISOString());
+  const cov = await IA.buildCoverage({ days: 7, now: t0 + 30 * 60_000 });
+  assert.deepEqual(cov.errors, []);
+  const tx = cov.sources.find((s) => s.source === "Text message");
+  assert.equal(tx.actions, 2, "Christopher + the unknown number; Pat is another brand's");
+  assert.equal(tx.missed.length, 0);
 });
 
 let failed = 0;

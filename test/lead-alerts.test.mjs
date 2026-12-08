@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import {
   appDetail, autoCloseReason, buildDigest, buildPush, buildReminder, newLeadSetAt, stats, suppressDuplicateLeads, hubspotUrl,
-  suggestNext, validateContact, buildFollowUpPush, TRACKS, personKey, collapseByPerson, formTier,
+  suggestNext, validateContact, buildFollowUpPush, TRACKS, personKey, collapseByPerson, formTier, parseAircallText,
 } from "../netlify/functions/_shared/lead-alerts.mjs";
 
 const tests = [];
@@ -215,6 +215,17 @@ test("autoCloseReason: a missed call or reply doesn't close itself; messages clo
   assert.equal(autoCloseReason({ type: "call", occurred_at: at }, { notes_last_contacted: new Date(t + 30_000).toISOString() }), null);
   assert.equal(autoCloseReason({ type: "reply", occurred_at: at }, { notes_last_contacted: new Date(t + 5 * 60_000).toISOString() })?.why, "Contact logged in HubSpot");
   assert.equal(autoCloseReason({ type: "message", occurred_at: at }, { notes_last_contacted: new Date(t + 60 * 60_000).toISOString(), hs_lead_status: "Admissions", hs_lead_status_changed_at: new Date(t + 60_000).toISOString() }), null);
+});
+
+test("Aircall texts logged in HubSpot: in or out, the line, and what they said", () => {
+  assert.deepEqual(parseAircallText('<p><span>SMS Received</span> from <b>Christopher Murphy</b> on <b>EDA Group - Australia (Mobile)</b></p><p><b>Message:</b> Are we having that chat today?</p><p><b>Status:</b> Received</p><p><a>(See the full conversation)</a></p>'),
+    { inbound: true, kind: "SMS", line: "EDA Group - Australia (Mobile)", message: "Are we having that chat today?" });
+  assert.deepEqual(parseAircallText("SMS Sent by Jake Weinheimer on EDA Group - Australia (Mobile) to Christopher Murphy\n\nMessage: Yes, call you soon\n\nStatus: delivered\n\n(See the full conversation)"),
+    { inbound: false, kind: "SMS", line: "EDA Group - Australia (Mobile)", message: "Yes, call you soon" });
+  assert.equal(parseAircallText("SMS Received from +1 555 on Pacific Discovery Admissions | US Toll Free (Call &amp; SMS) Message: Hi there<br>second line Status: Received").message, "Hi there second line");
+  assert.equal(parseAircallText("<p>WhatsApp message Received from Ana on PD WhatsApp</p><p>Message: hola</p>").kind, "WhatsApp");
+  assert.equal(parseAircallText("Called them back"), null);
+  assert.equal(autoCloseReason({ type: "text", occurred_at: "2026-12-08T01:00:00Z" }, { notes_last_contacted: "2026-12-08T03:00:00Z" }), null, "texts close when we text back");
 });
 
 let failed = 0;

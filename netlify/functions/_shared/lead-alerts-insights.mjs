@@ -15,7 +15,7 @@
 import {
   query as q, iso, clean, hsReq, hsToken, TYPES, personKey, ensureSchema, prefsFor,
   FOLLOW_UP_MIN, OUTCOMES, notesFor, formTier, searchContactIds, readContacts, channelNames, hubspotMissedCalls, baseline,
-  isNotLeadReason, notLeadIndex, hubspotNotLead,
+  isNotLeadReason, notLeadIndex, hubspotNotLead, skipInboxIds, hubspotTextLog,
 } from "./lead-alerts.mjs";
 import { nextAvailableAt } from "./lead-alerts-hours.mjs";
 
@@ -583,6 +583,7 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
       for (const t of threads) {
         const cid = t.associatedContactId ? String(t.associatedContactId) : null;
         const p = (cid && props.get(cid)) || {};
+        if (skipInboxIds().includes(String(t.inboxId))) continue;   // instructors@, operations@
         const tagVal = clean(p.company_tag);
         const ours = tagVal === "Pacific Discovery" || inboxes.includes(String(t.inboxId));
         if (!ours && tagVal) continue;               // another brand's conversation
@@ -605,6 +606,23 @@ export async function buildCoverage({ days = 7, now = Date.now() } = {}) {
         add("Missed call", { t: c.at, contactId: c.contact_id, who: c.name || c.phone, what: c.detail, covered: ids.has(c.id) });
       }
     } catch (e) { errors.push(`HubSpot calls: ${e.message}`); }
+
+    // Texts (Aircall SMS / WhatsApp logged on the contact).
+    try {
+      const texts = await hubspotTextLog(from);
+      const tp = await readContacts(texts.map((x) => x.contactId));
+      const lines = (process.env.LEAD_ALERTS_CALL_LINES || "Pacific Discovery").split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+      for (const x of texts) {
+        const p = (x.contactId && tp.get(x.contactId)) || {};
+        const tag = clean(p.company_tag);
+        const ours = tag === "Pacific Discovery" || lines.some((l) => x.line.toLowerCase().includes(l));
+        if (!ours && tag) continue;                  // another brand's contact
+        add("Text message", { t: x.at, contactId: x.contactId, email: p.email, props: p,
+          who: [p.firstname, p.lastname].filter(Boolean).join(" ") || clean(p.email) || "Unknown texter",
+          what: `${x.kind} on ${x.line || "Aircall"}`, covered: ids.has(`text:${x.id}`),
+          reason: ours ? "No alert raised" : "Texter isn't tagged Pacific Discovery (Company Tag empty)" });
+      }
+    } catch (e) { errors.push(`HubSpot texts: ${e.message}`); }
   }
 
   const list = [...sources.values()].sort((a, b) => b.missed.length - a.missed.length || b.actions - a.actions);

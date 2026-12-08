@@ -48,6 +48,7 @@ export const TYPES = {
   app_submitted: { label: "Application submitted", short: "Application", rank: 0, digest: ["application", "applications"] },
   reply:         { label: "Replied to our email",  short: "Reply",       rank: 1, digest: ["reply", "replies"] },
   message:       { label: "New message",           short: "Message",     rank: 1, digest: ["message", "messages"] },
+  text:          { label: "Texted us",             short: "Text",        rank: 1, digest: ["text", "texts"] },
   call:          { label: "Missed call",           short: "Missed call", rank: 1, digest: ["missed call", "missed calls"] },
   app_started:   { label: "Application started",   short: "Started app", rank: 2, digest: ["started application", "started applications"] },
   quiz:          { label: "Quiz completed",        short: "Quiz",        rank: 3, digest: ["quiz", "quizzes"] },
@@ -124,7 +125,7 @@ export const TRACKS = {
     { day: 12, action: "Text", note: "Keep it open?" }, { day: 14, action: "Close", note: "Keep open with a date, or withdraw with a reason" },
   ] },
 };
-export const TRACK_FOR = { new_lead: "A", quiz: "A", form: "A", reply: "A", message: "A", call: "A", app_started: "B", app_submitted: "C" };
+export const TRACK_FOR = { new_lead: "A", quiz: "A", form: "A", reply: "A", message: "A", text: "A", call: "A", app_started: "B", app_submitted: "C" };
 
 /**
  * The playbook's next step for an alert of `type` that came in at
@@ -406,7 +407,7 @@ export function autoCloseReason(event, props, now = Date.now()) {
   if (!props) return null;
   // An inbox message is answered when we reply in the inbox (threadClosePass):
   // their own message moves "last contacted" too, so it proves nothing here.
-  if (event.type === "message") return null;
+  if (event.type === "message" || event.type === "text") return null;   // text: textClosePass
   const at = Date.parse(event.occurred_at);
   const contacted = Date.parse(props.notes_last_contacted || "");
   // A minute's grace: a logged missed call or an email reply moves "last
@@ -719,6 +720,12 @@ const inboxIds = () => (process.env.LEAD_ALERTS_INBOX_IDS || "").split(",").map(
  * message is from them and arrived since `sinceMs`: someone waiting on us.
  * Only Pacific Discovery contacts, or any thread in LEAD_ALERTS_INBOX_IDS.
  */
+// Shared inboxes that aren't admissions: mail there is from instructors,
+// enrolled families and suppliers, never a lead waiting on Megan.
+// Default: Pacific Discovery Instructors, Pacific Discovery Operations Email.
+export const skipInboxIds = () => (process.env.LEAD_ALERTS_SKIP_INBOX_IDS ?? "599175187,543610648")
+  .split(",").map((x) => x.trim()).filter(Boolean);
+
 export async function hubspotInboxMessages(sinceMs) {
   const r = await hsReq("GET", `/conversations/v3/conversations/threads?sort=latestMessageTimestamp&latestMessageTimestampAfter=${encodeURIComponent(new Date(sinceMs).toISOString())}&limit=100`);
   const threads = (r?.results || []).filter((t) => {
@@ -734,6 +741,7 @@ export async function hubspotInboxMessages(sinceMs) {
   for (const t of threads) {
     const cid = t.associatedContactId ? String(t.associatedContactId) : null;
     const p = (cid && props.get(cid)) || {};
+    if (skipInboxIds().includes(String(t.inboxId))) continue;   // instructors@, operations@: not admissions
     const ours = clean(p.company_tag) === "Pacific Discovery" || inboxes.includes(String(t.inboxId));
     if (!ours) continue;
     const at = Date.parse(t.latestMessageReceivedTimestamp);
@@ -787,6 +795,88 @@ export async function hubspotMissedCalls(sinceMs) {
       detail: [MISSED[clean(x.hs_call_disposition)] || "Missed call", line].filter(Boolean).join(" · "), ref_id: String(c.id) });
   }
   return out;
+}
+
+// ── texts (Aircall SMS / WhatsApp logged to HubSpot) ────────────────────────
+// Aircall logs every text as a HubSpot "communication" on the contact:
+// "SMS Received from <name> on <line>" or "SMS Sent by <user> on <line> to …",
+// then "Message: …" and "Status: …".
+
+const TEXT_CHANNELS = ["SMS", "WHATS_APP"];
+
+/** Parse an Aircall-logged text: { inbound, line, message } (null if it isn't one). */
+export function parseAircallText(body) {
+  const t = clean(String(body || "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|li)>/gi, "\n").replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/[ \t]+/g, " "));
+  const head = t.match(/\b(SMS|MMS|WhatsApp)(?: message)? (Received|Sent)\b/i);
+  if (!head) return null;
+  const inbound = /received/i.test(head[2]);
+  const line = (t.match(/ on (.+?\))(?: to |\s*$|\s*\n)/) || t.match(/ on ([^\n]+?)(?: to |\n|$)/) || [])[1] || "";
+  const message = clean((t.match(/Message:\s*([\s\S]*?)(?:\s+Status:|\(See the full conversation\)|$)/i) || [])[1] || "").replace(/\s+/g, " ");
+  return { inbound, kind: head[1].toUpperCase() === "WHATSAPP" ? "WhatsApp" : head[1].toUpperCase(), line: clean(line), message };
+}
+
+/** Logged texts since `sinceMs`, with their contact: [{ id, at, inbound, line, message, contactId }]. */
+export async function hubspotTextLog(sinceMs, { inboundOnly = true } = {}) {
+  const r = await hs("/crm/v3/objects/communications/search", {
+    filterGroups: [{ filters: [
+      { propertyName: "hs_communication_channel_type", operator: "IN", values: TEXT_CHANNELS },
+      { propertyName: "hs_timestamp", operator: "GTE", value: String(sinceMs) },
+    ] }],
+    properties: ["hs_communication_body", "hs_communication_channel_type", "hs_timestamp"],
+    sorts: [{ propertyName: "hs_timestamp", direction: "DESCENDING" }], limit: 100,
+  });
+  const rows = [];
+  for (const c of r.results || []) {
+    const x = c.properties || {};
+    const at = Date.parse(x.hs_timestamp || "");
+    const parsed = parseAircallText(x.hs_communication_body);
+    if (!Number.isFinite(at) || at <= sinceMs || !parsed) continue;
+    if (inboundOnly && !parsed.inbound) continue;
+    rows.push({ id: String(c.id), at, ...parsed });
+  }
+  if (!rows.length) return [];
+  const assoc = await hs("/crm/v4/associations/communications/contacts/batch/read", { inputs: rows.map((x) => ({ id: x.id })) });
+  const contactOf = new Map((assoc.results || []).map((a) => [String(a.from?.id), a.to?.[0]?.toObjectId ? String(a.to[0].toObjectId) : null]));
+  for (const x of rows) x.contactId = contactOf.get(x.id) || null;
+  return rows;
+}
+
+/** Texts a lead sent us, on our lines or from our contacts, since `sinceMs`. */
+export async function hubspotTexts(sinceMs) {
+  const rows = await hubspotTextLog(sinceMs);
+  if (!rows.length) return [];
+  const props = await readContacts(rows.map((x) => x.contactId));
+  const lines = callLines();
+  const out = [];
+  for (const x of rows) {
+    const p = (x.contactId && props.get(x.contactId)) || {};
+    const onLine = lines.some((l) => x.line.toLowerCase().includes(l));
+    if (!onLine && clean(p.company_tag) !== "Pacific Discovery") continue;
+    const who = x.contactId ? person(x.contactId, p) : { email: "", name: "Unknown texter", phone: "", contact_id: null, source: "" };
+    const msg = x.message.length > 140 ? x.message.slice(0, 137) + "…" : x.message;
+    out.push({ id: `text:${x.id}`, type: "text", at: x.at, tier: "hot", ...who,
+      detail: [msg ? `“${msg}”` : `${x.kind} message`, x.line].filter(Boolean).join(" · "), ref_id: x.id });
+  }
+  return out;
+}
+
+/** A text alert is answered when we text (or WhatsApp) them back after it. */
+async function textClosePass(now, report) {
+  const open = await q(`SELECT id, contact_id, occurred_at FROM lead_alert_events
+                         WHERE type = 'text' AND handled_at IS NULL AND contact_id IS NOT NULL AND occurred_at > $1
+                         ORDER BY occurred_at LIMIT 100`, [new Date(now - AUTO_CLOSE_HOURS * 3600_000).toISOString()]);
+  if (!open.length) return;
+  const from = Math.min(...open.map((o) => Date.parse(iso(o.occurred_at))));
+  const sent = (await hubspotTextLog(from, { inboundOnly: false })).filter((x) => !x.inbound && x.contactId);
+  for (const o of open) {
+    const at = Date.parse(iso(o.occurred_at));
+    const reply = sent.filter((x) => x.contactId === String(o.contact_id) && x.at > at).sort((a, b) => a.at - b.at)[0];
+    if (!reply) continue;
+    await q(`UPDATE lead_alert_events SET handled_at = $2, handled_by = 'HubSpot', handled_how = 'Texted back'
+              WHERE id = $1 AND handled_at IS NULL`, [o.id, new Date(Math.min(reply.at, now)).toISOString()]);
+    report.autoClosed++;
+  }
 }
 
 /** Message alerts are answered when the inbox thread has a reply from us after them. */
@@ -1210,7 +1300,7 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
   let actions = [];
   if (hsToken()) {
     const actionsFrom = Math.max(await baseline("actions_since"), now - LOOKBACK_HOURS * 3600_000);
-    for (const [name, fn] of [["forms/replies", hubspotFormsAndReplies], ["inbox", hubspotInboxMessages], ["calls", hubspotMissedCalls]]) {
+    for (const [name, fn] of [["forms/replies", hubspotFormsAndReplies], ["inbox", hubspotInboxMessages], ["calls", hubspotMissedCalls], ["texts", hubspotTexts]]) {
       try { actions = actions.concat(await fn(actionsFrom)); }
       catch (e) { report.errors.push(`${name}: ${e.message}`); }
     }
@@ -1304,10 +1394,12 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
     catch (e) { report.errors.push(`not-lead sweep: ${e.message}`); }
   }
 
-  // 7b. Inbox messages: closed when we've replied in the thread.
+  // 7b. Inbox messages: closed when we've replied in the thread. Texts: when we've texted back.
   if (hsToken()) {
     try { await threadClosePass(now, report); }
     catch (e) { report.errors.push(`threads: ${e.message}`); }
+    try { await textClosePass(now, report); }
+    catch (e) { report.errors.push(`text replies: ${e.message}`); }
   }
 
   // 8. "Still waiting" reminders, per person, only while they're on.
