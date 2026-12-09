@@ -92,11 +92,12 @@ edits the rewards and wording, lists everyone, and records payouts.
 - **Turn off** stops a link working and signs that person out.
 - **Give someone a link** creates a link for anyone, for example an alum using a different email. **Email link** sends them a sign-in that lasts 7 days.
 
-## Agents and instructors
+## Parents, agents and instructors
 
-Each link has a type: **Student / alum**, **Agent** or **Instructor**.
+Each link has a type: **Student / alum**, **Parent**, **Agent** or **Instructor**.
 
-- **Adding them:** students qualify automatically. Agents and instructors are added under **Referrers & links → Give someone a link**. Pick the type, add the agency for agents, and they sign in at `/referrals` with that email. **Edit** changes someone's type, agency, name or rate.
+- **Parents:** a parent on a deal (Parent label) doesn't qualify on their own. Add them with **Give someone a link** (type Parent), or in bulk with a seed like `SEED-referral-codes-outreach-2026-12.sql`. Their reward, friend discount and wording are set under **Rewards & wording → Parent** (defaults: $500 fixed reward, $500 friend discount). Their invite page says "{referrer}'s family traveled with Pacific Discovery".
+- **Adding them:** students qualify automatically. Parents, agents and instructors are added under **Referrers & links → Give someone a link**. Pick the type, add the agency for agents, and they sign in at `/referrals` with that email. **Edit** changes someone's type, agency, name or rate.
 - **Rewards by type**, set under **Rewards & wording** with the Student / Agent / Instructor buttons:
   - Students: a fixed reward.
   - Agents: a **% of tuition paid** or a fixed amount. The default is 10%.

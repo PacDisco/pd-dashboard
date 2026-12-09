@@ -598,8 +598,8 @@ function linksSettings() {
       ${isStudent ? `<label class="check"><input type="checkbox" data-g="enabled" ${d.settings.enabled ? 'checked' : ''}><span><strong>Referral links are on</strong> (all types). Off: no new sign-ins and invite pages say the link isn't active.</span></label>` : ''}
       <div class="row2">
         ${isStudent ? `<div class="field"><label for="ls-commission">Reward (USD)</label><input type="number" min="0" step="1" id="ls-commission" data-k="commission" value="${esc(val('commission'))}" placeholder="${ph('commission')}"><span class="help">A fixed amount, paid by hand once the friend's tuition is paid in full.</span></div>`
-          : `<div class="field"><label for="ls-commissionType">${kind === 'agent' ? 'Commission' : 'Bonus'}</label><select id="ls-commissionType" data-k="commissionType"><option value="percent" ${ctype === 'percent' ? 'selected' : ''}>% of tuition paid</option><option value="fixed" ${ctype === 'fixed' ? 'selected' : ''}>Fixed amount (USD)</option></select><span class="help">% is worked out from what the family actually paid, once it's paid in full.</span></div>
-             <div class="field"><label for="ls-commission">${ctype === 'percent' ? 'Rate (%)' : 'Amount (USD)'}</label><input type="number" min="0" step="0.5" id="ls-commission" data-k="commission" value="${esc(val('commission'))}" placeholder="${ph('commission')}"><span class="help">${kind === 'agent' ? 'The default. Set a different rate for one agent with Edit under Referrers &amp; links.' : 'The default for every instructor.'}</span></div>`}
+          : `<div class="field"><label for="ls-commissionType">${kind === 'agent' ? 'Commission' : kind === 'parent' ? 'Reward' : 'Bonus'}</label><select id="ls-commissionType" data-k="commissionType"><option value="percent" ${ctype === 'percent' ? 'selected' : ''}>% of tuition paid</option><option value="fixed" ${ctype === 'fixed' ? 'selected' : ''}>Fixed amount (USD)</option></select><span class="help">% is worked out from what the family actually paid, once it's paid in full.</span></div>
+             <div class="field"><label for="ls-commission">${ctype === 'percent' ? 'Rate (%)' : 'Amount (USD)'}</label><input type="number" min="0" step="0.5" id="ls-commission" data-k="commission" value="${esc(val('commission'))}" placeholder="${ph('commission')}"><span class="help">${kind === 'agent' ? 'The default. Set a different rate for one agent with Edit under Referrers &amp; links.' : kind === 'parent' ? 'The default for every parent.' : 'The default for every instructor.'}</span></div>`}
       </div>
       <div class="field"><label for="ls-friendDiscount">Friend's tuition discount (USD)</label><input type="number" min="0" step="1" id="ls-friendDiscount" data-k="friendDiscount" value="${esc(val('friendDiscount'))}" placeholder="${ph('friendDiscount')}"><span class="help">0 = no discount, and the student keeps the pay-in-full discount. Above 0, it replaces the pay-in-full discount.</span></div>
       ${text('rewardLabel', 'How the reward is described', '<code>{reward}</code> is the amount or rate, e.g. <code>{reward} commission</code>.', false)}
@@ -627,7 +627,7 @@ function linksSettings() {
     });
     const st = mergeLinkSettings(L.form);
     const conf = settingsFor(st, kind);
-    const sample = { student: ['Sam R.', ''], agent: ['Heleen V.', 'Weg-Wijs'], instructor: ['Tama N.', ''] }[kind];
+    const sample = { student: ['Sam R.', ''], parent: ['Karen R.', ''], agent: ['Heleen V.', 'Weg-Wijs'], instructor: ['Tama N.', ''] }[kind];
     const v = textVars(conf, { referrer: sample[0], orgName: sample[1], link: `${d.applySite || 'https://apply.pacificdiscovery.org'}/r/sample-k7q2` });
     $('#ls-prev').innerHTML = `<div class="prev"><h4>Their page</h4>${esc(fillText(conf.referrerIntro, v))}</div>
       <div class="prev"><h4>Message they send</h4>${esc(fillText(conf.shareMessage, v))}</div>
