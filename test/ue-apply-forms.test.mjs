@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { jotformToSchema } from '../ue-apply-form/jotform-import.mjs';
 import { lintSchema, fieldByKey } from '../ue-apply-form/form-kit.mjs';
 import { QUESTIONS, PROPERTIES } from './fixtures/ue-jotform.mjs';
+import * as SK from '../ue-apply-form/schedule-kit.mjs';
 
 let n = 0; const t = async (name, fn) => { await fn(); n++; console.log('  ✓', name); };
 
@@ -34,6 +35,34 @@ await t('"show when" rules copied, including multi-field actions', () => {
   assert.equal(fieldByKey(schema, 'name').middle, true, "the student's name asks for middle names");
 });
 
+console.log('Payment schedules (pure)');
+await t('clean: blank rows dropped, amounts/dates required, date order, max 10', () => {
+  assert.deepEqual(SK.cleanSchedule([{ date: '2027-01-10', amount: '1,750' }, { date: '', amount: '' }, { date: '2027-03-10', amount: 1281.25 }]).rows,
+    [{ date: '2027-01-10', amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }]);
+  assert.match(SK.cleanSchedule([{ date: '', amount: 5 }]).error, /due date for the deposit/);
+  assert.match(SK.cleanSchedule([{ date: '2027-01-10', amount: 0 }]).error, /amount for the deposit/);
+  assert.match(SK.cleanSchedule([{ date: '2027-02-30', amount: 5 }]).error, /due date/);
+  assert.match(SK.cleanSchedule([{ date: '2027-03-01', amount: 5 }, { date: '2027-02-01', amount: 5 }]).error, /date order/);
+  assert.match(SK.cleanSchedule(Array.from({ length: 11 }, (_, i) => ({ date: `2027-01-${String(i + 10)}`, amount: 1 }))).error, /up to 10/);
+  assert.match(SK.cleanSchedule([]).error, /at least the deposit/);
+});
+await t('HubSpot: all 10 slots written, unused blanked; read back; compare', () => {
+  const props = SK.toHubSpotProps([{ date: '2027-01-10', amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }]);
+  assert.equal(Object.keys(props).length, 20);
+  assert.equal(props.payment_amount_2, '1281.25'); assert.equal(props.payment_date_3, ''); assert.equal(props.payment_amount_10, '');
+  const back = SK.fromHubSpot({ ...props, payment_date_1: '2027-01-10T00:00:00Z' });
+  assert.ok(SK.sameSchedule(back, [{ date: '2027-01-10', amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }]));
+  assert.ok(!SK.sameSchedule(back, [{ date: '2027-01-10', amount: 1750 }]));
+});
+await t('equal instalments add up to the price exactly; month ends clamp', () => {
+  const g = SK.generateSchedule({ price: 6875, deposit: 1750, depositDate: '2026-07-14', count: 3, firstDate: '2027-01-31', everyMonths: 1 });
+  assert.deepEqual(g.rows.map((r) => r.date), ['2026-07-14', '2027-01-31', '2027-02-28', '2027-03-31']);
+  assert.deepEqual(g.rows.map((r) => r.amount), [1750, 1708.33, 1708.33, 1708.34]);
+  assert.equal(SK.scheduleTotal(g.rows), 6875);
+  assert.match(SK.generateSchedule({ price: 100, deposit: 200, depositDate: '2026-01-01', count: 2, firstDate: '2026-02-01' }).error, /less than the trip price/);
+  assert.match(SK.generateSchedule({ price: 1000, deposit: 200, depositDate: '2026-03-01', count: 2, firstDate: '2026-02-01' }).error, /before the deposit/);
+});
+
 let pg; try { pg = (await import('pg')).default; } catch { pg = null; }
 const pool = pg && new pg.Pool({ connectionString: process.env.TEST_PG_URL || 'postgres://postgres@127.0.0.1:55432/apply' });
 let ok = false; if (pool) { try { await pool.query('select 1'); ok = true; } catch { /* skip */ } }
@@ -43,14 +72,25 @@ console.log('API (Postgres)');
 await pool.query(readFileSync(new URL('../MIGRATION-ue-apply.sql', import.meta.url), 'utf8'));
 await pool.query(readFileSync(new URL('../MIGRATION-ue-apply-submission-ids.sql', import.meta.url), 'utf8'));
 await pool.query(readFileSync(new URL('../MIGRATION-ue-apply-teachers.sql', import.meta.url), 'utf8'));
-await pool.query('TRUNCATE ue_apply_files, ue_applications, ue_apply_trips, ue_apply_form_versions, ue_apply_forms CASCADE');
+await pool.query(readFileSync(new URL('../MIGRATION-ue-trip-schedules.sql', import.meta.url), 'utf8'));
+await pool.query('TRUNCATE ue_apply_files, ue_applications, ue_apply_trips, ue_apply_form_versions, ue_apply_forms, ue_trip_schedules CASCADE');
 const api = await import('../netlify/functions/ue-apply-forms.mjs');
 api.__setSql({ query: async (text, p = []) => (await pool.query(text, p)).rows });
 process.env.JOTFORM_API_KEY = 'jf'; process.env.HUBSPOT_TOKEN = 'hs'; process.env.UE_APPLY_SITE_URL = 'https://apply.test'; process.env.UE_APPLY_SERVICE_KEY = 'svc';
 const proxied = [];
+// A fake HubSpot program record the schedule actions read and PATCH.
+const hsProgram = { unearthed_program: 'Otago Boys High School - Borneo 2027', program_currency: 'NZD', payment_date_1: '2026-08-10', payment_amount_1: '1750', payment_date_2: '2026-10-10', payment_amount_2: '1708.33' };
+const hsPatches = []; let hsFail = false;
 api.__setFetch(async (url, opts = {}) => {
   const u = new URL(url);
   const r = (b, s = 200, type = 'application/json') => ({ ok: s < 300, status: s, json: async () => b, arrayBuffer: async () => new TextEncoder().encode('%PDF-x').buffer, headers: new Map([['content-type', type]]) });
+  if (u.hostname === 'api.hubapi.com' && /^\/crm\/v3\/objects\/2-58156993\/57951798456$/.test(u.pathname)) {
+    if (opts.method === 'PATCH') {
+      if (hsFail) return r({ message: 'This app hasn\'t been granted all required scopes' }, 403);
+      const { properties } = JSON.parse(opts.body); hsPatches.push(properties); Object.assign(hsProgram, properties); return r({ id: '57951798456', properties: hsProgram });
+    }
+    return r({ id: '57951798456', properties: hsProgram });
+  }
   if (u.pathname.endsWith('/questions')) return r({ responseCode: 200, content: QUESTIONS });
   if (u.pathname.endsWith('/properties')) return r({ responseCode: 200, content: PROPERTIES });
   if (u.hostname === 'api.hubapi.com' && u.pathname.startsWith('/crm/v3/objects/2-58156993')) return r({ results: [
@@ -139,6 +179,41 @@ await t('teacher & trip leader form: its own draft from the student form; approv
   const trips = await call(ue, null, '?action=trips'); assert.equal(trips.body.trips[0].applications, 1); assert.equal(trips.body.trips[0].staff, 1);
   await call(ue, { action: 'approve-teacher', id: tl.body.applications[0].id, role: 'Teacher' });
   assert.deepEqual(proxied.at(-1).body, { action: 'approve-teacher', id: tl.body.applications[0].id, actor: 'UE Ops', role: 'Teacher' });
+});
+await t('schedule: HubSpot shown until one is saved here; save copies all 10 slots and clears the link deposit override', async () => {
+  await pool.query(`UPDATE ue_apply_trips SET deposit = 999 WHERE program_id = '57951798456'`);
+  const before = await call(ue, null, '?action=schedule&program=57951798456');
+  assert.equal(before.body.source, 'hubspot'); assert.equal(before.body.schedule, null);
+  assert.deepEqual(before.body.hubspot.rows, [{ date: '2026-08-10', amount: 1750 }, { date: '2026-10-10', amount: 1708.33 }]);
+  assert.equal((await call(ue, { action: 'schedule-save', programId: '57951798456', rows: [{ date: '2026-08-10', amount: '' }] })).status, 400);
+  const rows = [{ date: '2026-08-10', amount: '1750' }, { date: '2026-10-10', amount: '2000' }, { date: '2027-01-10', amount: '2000' }];
+  const s = await call(ue, { action: 'schedule-save', programId: '57951798456', rows });
+  assert.equal(s.status, 200, JSON.stringify(s.body)); assert.equal(s.body.hubspotError, null); assert.equal(s.body.total, 5750);
+  assert.deepEqual(s.body.clearedDepositOverride, ['otago-borneo']);
+  const patch = hsPatches.at(-1);
+  assert.equal(patch.payment_amount_3, '2000'); assert.equal(patch.payment_date_3, '2027-01-10'); assert.equal(patch.payment_amount_4, ''); assert.equal(Object.keys(patch).length, 20);
+  const after = await call(ue, null, '?action=schedule&program=57951798456');
+  assert.equal(after.body.source, 'dashboard'); assert.equal(after.body.inSync, true); assert.ok(after.body.schedule.syncedAt);
+  const [trip] = (await call(ue, null, '?action=trips')).body.trips;
+  assert.equal(trip.deposit, null); assert.deepEqual([trip.schedule.payments, trip.schedule.deposit, trip.schedule.total], [3, 1750, 5750]);
+});
+await t('schedule: edits made straight in HubSpot are flagged; a failed copy is recorded and can be retried; clear goes back to HubSpot', async () => {
+  hsProgram.payment_amount_2 = '1500';
+  assert.equal((await call(ue, null, '?action=schedule&program=57951798456')).body.inSync, false);
+  hsFail = true;
+  const s = await call(ue, { action: 'schedule-save', programId: '57951798456', rows: [{ date: '2026-08-10', amount: 1750 }, { date: '2026-12-10', amount: 4000 }] });
+  assert.equal(s.status, 200); assert.match(s.body.hubspotError, /403 — the HubSpot private app needs write access/); assert.match(s.body.note, /Copy to HubSpot again/);
+  assert.match((await call(ue, null, '?action=trips')).body.trips[0].schedule.error, /403/);
+  assert.equal((await call(ue, { action: 'schedule-resync', programId: '57951798456' })).status, 502);
+  hsFail = false;
+  assert.equal((await call(ue, { action: 'schedule-resync', programId: '57951798456' })).status, 200);
+  assert.equal(hsProgram.payment_amount_2, '4000'); assert.equal(hsProgram.payment_amount_3, '');
+  const tr = (await call(ue, null, '?action=trips')).body.trips[0]; assert.equal(tr.schedule.error, null);
+  const n = hsPatches.length;
+  assert.equal((await call(ue, { action: 'schedule-clear', programId: '57951798456' })).status, 200);
+  assert.equal(hsPatches.length, n, 'clearing never touches HubSpot');
+  assert.equal((await call(ue, null, '?action=schedule&program=57951798456')).body.source, 'hubspot');
+  assert.equal((await call(ue, null, '?action=trips')).body.trips[0].schedule, null);
 });
 await pool.end();
 console.log(`${n} passed`);

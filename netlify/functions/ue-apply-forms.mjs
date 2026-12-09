@@ -13,7 +13,8 @@
 // GET  ?action=versions                 → { versions }
 // GET  ?action=hubspot                  → { contactProps, dealProps }   (field → property mapping)
 // GET  ?action=programs                 → { programs: [{ id, name }] }  (Unearthed Program records)
-// GET  ?action=trips                    → { trips }
+// GET  ?action=trips                    → { trips }   (each with its schedule summary)
+// GET  ?action=schedule &program=       → { schedule, hubspot, source, inSync, paid }
 // GET  ?action=applications &q= &trip= &status= → { applications, counts }
 // GET  ?action=application &id=         → { app, files }
 // GET  ?action=file &id=                → the file (proxied from ue-apply)
@@ -22,6 +23,9 @@
 // POST { action: "restore", versionId }
 // POST { action: "import-jotform", formId }   → new draft from the live Jotform form
 // POST { action: "trip-save", trip }    { action: "trip-delete", slug }
+// POST { action: "schedule-save", programId, rows }   saves + copies to HubSpot
+// POST { action: "schedule-resync", programId }       copy to HubSpot again
+// POST { action: "schedule-clear", programId }        back to HubSpot's schedule
 // POST { action: "resync", id, only? }  { action: "lookup", email }  { action: "import", email, slug, dealId? }
 // POST { action: "send-waiver", id, email? }  { action: "withdraw", id }
 // POST { action: "create-teacher-form", replace? } → teacher draft from the student form
@@ -35,6 +39,7 @@ import { neon } from "@neondatabase/serverless";
 import { requireDashboard, json } from "./_shared/apply-form-access.mjs";
 import { lintSchema, teacherSchemaFrom } from "../../ue-apply-form/form-kit.mjs";
 import { jotformToSchema } from "../../ue-apply-form/jotform-import.mjs";
+import { cleanSchedule, toHubSpotProps, fromHubSpot, sameSchedule, scheduleTotal, HUBSPOT_SCHEDULE_PROPS } from "../../ue-apply-form/schedule-kit.mjs";
 
 export const DASHBOARD_SLUG = "ue-apply-form";
 // Keep in step with ue-apply-form/dashboard.json → allowedRoles.
@@ -75,6 +80,7 @@ export default async function handler(req, context, deps = {}) {
       if (a === "hubspot") return json(await hubspotProps());
       if (a === "programs") return json({ programs: await programs() });
       if (a === "trips") return json({ trips: await trips() });
+      if (a === "schedule") return json(await getSchedule(url.searchParams.get("program")));
       if (a === "applications") return json(await listApplications(url));
       if (a === "application") return json(await getApplication(url.searchParams.get("id")));
       if (a === "file") return await proxy(`/api/file/${encodeURIComponent(url.searchParams.get("id") || "")}`, { method: "GET" });
@@ -97,6 +103,13 @@ export default async function handler(req, context, deps = {}) {
       case "create-teacher-form": return await createTeacherForm(b, user);
       case "approve-teacher": return await proxy(`/api/service`, { method: "POST", body: { action: "approve-teacher", id: b.id, actor: user.actor, role: b.role } });
       case "trip-save": return await tripSave(b.trip, user);
+      case "schedule-save": return await scheduleSave(b, user);
+      case "schedule-resync": return await scheduleResync(b, user);
+      case "schedule-clear": {
+        if (!/^\d+$/.test(String(b.programId || ""))) return json({ error: "Missing program." }, 400);
+        await q(`DELETE FROM ue_trip_schedules WHERE program_id = $1`, [String(b.programId)]);
+        return json({ ok: true, note: "This trip uses the schedule in HubSpot again. HubSpot wasn't changed." });
+      }
       case "trip-delete": {
         const [{ n }] = await q(`SELECT count(*)::int AS n FROM ue_applications WHERE trip_slug = $1`, [String(b.slug || "")]);
         if (n) return json({ error: `${n} application(s) use this link — close it instead of deleting it.` }, 409);
@@ -111,6 +124,7 @@ export default async function handler(req, context, deps = {}) {
       default: return json({ error: "Unknown action" }, 400);
     }
   } catch (e) {
+    if (/ue_trip_schedules/.test(e.message || "") && (e.code === "42P01" || /does not exist/.test(e.message || ""))) return json({ error: "Run MIGRATION-ue-trip-schedules.sql in Neon first." }, 500);
     if (e.code === "42P01" || /relation "ue_/.test(e.message || "")) return json({ error: "Run MIGRATION-ue-apply.sql in Neon first." }, 500);
     if (e.code === "42703" && /kind|approval/.test(e.message || "")) return json({ error: "Run MIGRATION-ue-apply-teachers.sql in Neon first." }, 500);
     console.error("[ue-apply-forms]", e);
@@ -234,6 +248,18 @@ async function hs(path) {
   return r.json();
 }
 
+async function hsPatch(path, body) {
+  const token = process.env.HUBSPOT_TOKEN;
+  if (!token) throw Object.assign(new Error("HUBSPOT_TOKEN is not set"), { status: 500 });
+  const r = await _fetch(`https://api.hubapi.com${path}`, { method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) {
+    const d = await r.json().catch(() => null);
+    const why = r.status === 403 ? "the HubSpot private app needs write access to custom objects" : d?.message || "";
+    throw Object.assign(new Error(`HubSpot ${r.status}${why ? ` — ${why}` : ""}`), { status: 502 });
+  }
+  return r.json().catch(() => ({}));
+}
+
 let _props = null;
 async function hubspotProps() {
   if (_props && Date.now() - _props.at < 10 * 60 * 1000) return _props.data;
@@ -266,11 +292,83 @@ async function programs() {
 // ── trips (launch links) ───────────────────────────────────────────────────
 
 async function trips() {
-  return q(`SELECT t.*,
+  const rows = await q(`SELECT t.*,
       (SELECT count(*)::int FROM ue_applications a WHERE a.trip_slug = t.slug AND a.status <> 'withdrawn' AND a.kind = 'student') AS applications,
       (SELECT count(*)::int FROM ue_applications a WHERE a.trip_slug = t.slug AND a.status <> 'withdrawn' AND a.kind = 'teacher') AS staff,
       (SELECT count(*)::int FROM ue_applications a WHERE a.trip_slug = t.slug AND a.status = 'paid') AS paid
     FROM ue_apply_trips t ORDER BY t.created_at DESC`);
+  let schedules = [];
+  try { schedules = await q(`SELECT program_id, rows, hubspot_synced_at, hubspot_error FROM ue_trip_schedules`); }
+  catch (e) { if (!/ue_trip_schedules/.test(e.message || "")) throw e; } // migration not run yet: everything is "from HubSpot"
+  const byProgram = new Map(schedules.map((s) => [String(s.program_id), s]));
+  return rows.map((t) => {
+    const s = byProgram.get(String(t.program_id));
+    return { ...t, schedule: s ? { payments: s.rows.length, deposit: s.rows[0]?.amount ?? null, total: scheduleTotal(s.rows), syncedAt: s.hubspot_synced_at, error: s.hubspot_error } : null };
+  });
+}
+
+// ── payment schedules (per Unearthed Program; copied to HubSpot) ──────────
+
+async function readProgramSchedule(programId) {
+  const o = await hs(`/crm/v3/objects/${PROGRAM_OBJECT}/${programId}?properties=${["unearthed_program", "program_currency", ...HUBSPOT_SCHEDULE_PROPS].join(",")}`);
+  return { name: o.properties?.unearthed_program || null, currency: o.properties?.program_currency || null, rows: fromHubSpot(o.properties) };
+}
+
+async function getSchedule(programId) {
+  if (!/^\d+$/.test(String(programId || ""))) return { error: "Missing program." };
+  const [row] = await q(`SELECT * FROM ue_trip_schedules WHERE program_id = $1`, [String(programId)]);
+  let hubspot = null, hubspotError = null;
+  try { hubspot = await readProgramSchedule(programId); } catch (e) { hubspotError = e.message; }
+  const [{ paid }] = await q(`SELECT count(*)::int AS paid FROM ue_applications WHERE program_id = $1 AND status = 'paid'`, [String(programId)]);
+  return {
+    schedule: row ? { rows: row.rows, updatedAt: row.updated_at, updatedBy: row.updated_by, syncedAt: row.hubspot_synced_at, error: row.hubspot_error } : null,
+    hubspot, hubspotError,
+    source: row ? "dashboard" : "hubspot",
+    // Someone changed the schedule straight in HubSpot after it was saved here.
+    inSync: row && hubspot ? sameSchedule(row.rows, hubspot.rows) : null,
+    paid,
+  };
+}
+
+/** Copy a saved schedule to the program record; records the result on the row. */
+async function copyToHubSpot(programId, rows) {
+  try {
+    await hsPatch(`/crm/v3/objects/${PROGRAM_OBJECT}/${programId}`, { properties: toHubSpotProps(rows) });
+    await q(`UPDATE ue_trip_schedules SET hubspot_synced_at = now(), hubspot_error = NULL WHERE program_id = $1`, [programId]);
+    return null;
+  } catch (e) {
+    await q(`UPDATE ue_trip_schedules SET hubspot_error = $2 WHERE program_id = $1`, [programId, String(e.message).slice(0, 500)]);
+    return e.message;
+  }
+}
+
+async function scheduleSave(b, user) {
+  const programId = String(b.programId || "");
+  if (!/^\d+$/.test(programId)) return json({ error: "Pick the Unearthed Program first." }, 400);
+  const c = cleanSchedule(b.rows);
+  if (c.error) return json({ error: c.error }, 400);
+  await q(
+    `INSERT INTO ue_trip_schedules (program_id, rows, updated_by) VALUES ($1, $2, $3)
+     ON CONFLICT (program_id) DO UPDATE SET rows = EXCLUDED.rows, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+    [programId, JSON.stringify(c.rows), user.actor]);
+  // The schedule's payment 1 is the deposit now — a leftover per-link deposit override would disagree with it.
+  const cleared = await q(`UPDATE ue_apply_trips SET deposit = NULL, updated_at = now(), updated_by = $2 WHERE program_id = $1 AND deposit IS NOT NULL RETURNING slug`, [programId, user.actor]);
+  const hubspotError = await copyToHubSpot(programId, c.rows);
+  return json({
+    ok: true, rows: c.rows, total: scheduleTotal(c.rows), hubspotError,
+    clearedDepositOverride: cleared.map((r) => r.slug),
+    note: hubspotError
+      ? `Saved here, but copying to HubSpot failed (${hubspotError}). The portals still show HubSpot's old schedule until it copies — use "Copy to HubSpot again".`
+      : "Saved and copied to HubSpot — the portals show it now.",
+  });
+}
+
+async function scheduleResync(b) {
+  const programId = String(b.programId || "");
+  const [row] = await q(`SELECT rows FROM ue_trip_schedules WHERE program_id = $1`, [programId]);
+  if (!row) return json({ error: "This trip has no schedule set on the dashboard." }, 404);
+  const hubspotError = await copyToHubSpot(programId, row.rows);
+  return hubspotError ? json({ error: `Copying to HubSpot failed: ${hubspotError}` }, 502) : json({ ok: true });
 }
 
 export function cleanTrip(t) {
