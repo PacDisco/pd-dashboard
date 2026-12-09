@@ -36,31 +36,36 @@ await t('"show when" rules copied, including multi-field actions', () => {
 });
 
 console.log('Payment schedules (pure)');
-await t('clean: blank rows dropped, amounts/dates required, date order, max 10', () => {
+await t('clean: deposit has no date (due on application); later payments need amount + date, in order; max 10', () => {
   assert.deepEqual(SK.cleanSchedule([{ date: '2027-01-10', amount: '1,750' }, { date: '', amount: '' }, { date: '2027-03-10', amount: 1281.25 }]).rows,
-    [{ date: '2027-01-10', amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }]);
-  assert.match(SK.cleanSchedule([{ date: '', amount: 5 }]).error, /due date for the deposit/);
-  assert.match(SK.cleanSchedule([{ date: '2027-01-10', amount: 0 }]).error, /amount for the deposit/);
-  assert.match(SK.cleanSchedule([{ date: '2027-02-30', amount: 5 }]).error, /due date/);
-  assert.match(SK.cleanSchedule([{ date: '2027-03-01', amount: 5 }, { date: '2027-02-01', amount: 5 }]).error, /date order/);
-  assert.match(SK.cleanSchedule(Array.from({ length: 11 }, (_, i) => ({ date: `2027-01-${String(i + 10)}`, amount: 1 }))).error, /up to 10/);
-  assert.match(SK.cleanSchedule([]).error, /at least the deposit/);
+    [{ date: null, amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }], 'a date typed on the deposit is dropped');
+  assert.match(SK.cleanSchedule([{ amount: '' }, { date: '2027-03-10', amount: 5 }]).error, /amount for the deposit/);
+  assert.match(SK.cleanSchedule([{ amount: 5 }, { date: '', amount: 5 }]).error, /due date for payment 2/);
+  assert.match(SK.cleanSchedule([{ amount: 5 }, { date: '2027-02-30', amount: 5 }]).error, /due date for payment 2/);
+  assert.match(SK.cleanSchedule([{ amount: 5 }, { date: '2027-03-01', amount: 5 }, { date: '2027-02-01', amount: 5 }]).error, /Payment 3 is due before payment 2/);
+  assert.match(SK.cleanSchedule([{ amount: 1 }, ...Array.from({ length: 10 }, (_, i) => ({ date: `2027-01-${String(i + 10)}`, amount: 1 }))]).error, /up to 10/);
+  assert.match(SK.cleanSchedule([{ amount: '' }]).error, /at least the deposit/);
 });
-await t('HubSpot: all 10 slots written, unused blanked; read back; compare', () => {
-  const props = SK.toHubSpotProps([{ date: '2027-01-10', amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }]);
+await t('HubSpot: all 10 slots written (deposit date blank, unused blanked); read back; compare ignores the deposit date', () => {
+  const rows = [{ date: null, amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }];
+  const props = SK.toHubSpotProps(rows);
   assert.equal(Object.keys(props).length, 20);
+  assert.equal(props.payment_date_1, ''); assert.equal(props.payment_amount_1, '1750');
   assert.equal(props.payment_amount_2, '1281.25'); assert.equal(props.payment_date_3, ''); assert.equal(props.payment_amount_10, '');
-  const back = SK.fromHubSpot({ ...props, payment_date_1: '2027-01-10T00:00:00Z' });
-  assert.ok(SK.sameSchedule(back, [{ date: '2027-01-10', amount: 1750 }, { date: '2027-03-10', amount: 1281.25 }]));
-  assert.ok(!SK.sameSchedule(back, [{ date: '2027-01-10', amount: 1750 }]));
+  const back = SK.fromHubSpot({ ...props, payment_date_1: '2026-07-14', payment_date_2: '2027-03-10T00:00:00Z' });
+  assert.equal(back[0].date, null);
+  assert.ok(SK.sameSchedule(back, rows));
+  assert.ok(!SK.sameSchedule(back, [rows[0]]));
+  assert.ok(!SK.sameSchedule(back, [rows[0], { date: '2027-03-11', amount: 1281.25 }]));
 });
-await t('equal instalments add up to the price exactly; month ends clamp', () => {
-  const g = SK.generateSchedule({ price: 6875, deposit: 1750, depositDate: '2026-07-14', count: 3, firstDate: '2027-01-31', everyMonths: 1 });
-  assert.deepEqual(g.rows.map((r) => r.date), ['2026-07-14', '2027-01-31', '2027-02-28', '2027-03-31']);
+await t('equal instalments add up to the price exactly; month ends clamp; deposit undated', () => {
+  const g = SK.generateSchedule({ price: 6875, deposit: 1750, count: 3, firstDate: '2027-01-31', everyMonths: 1 });
+  assert.deepEqual(g.rows.map((r) => r.date), [null, '2027-01-31', '2027-02-28', '2027-03-31']);
   assert.deepEqual(g.rows.map((r) => r.amount), [1750, 1708.33, 1708.33, 1708.34]);
   assert.equal(SK.scheduleTotal(g.rows), 6875);
-  assert.match(SK.generateSchedule({ price: 100, deposit: 200, depositDate: '2026-01-01', count: 2, firstDate: '2026-02-01' }).error, /less than the trip price/);
-  assert.match(SK.generateSchedule({ price: 1000, deposit: 200, depositDate: '2026-03-01', count: 2, firstDate: '2026-02-01' }).error, /before the deposit/);
+  assert.ok(SK.cleanSchedule(g.rows).rows, 'generated rows pass validation');
+  assert.match(SK.generateSchedule({ price: 100, deposit: 200, count: 2, firstDate: '2026-02-01' }).error, /less than the trip price/);
+  assert.match(SK.generateSchedule({ price: 1000, deposit: 200, count: 2, firstDate: '' }).error, /first instalment date/);
 });
 
 let pg; try { pg = (await import('pg')).default; } catch { pg = null; }
@@ -184,14 +189,14 @@ await t('schedule: HubSpot shown until one is saved here; save copies all 10 slo
   await pool.query(`UPDATE ue_apply_trips SET deposit = 999 WHERE program_id = '57951798456'`);
   const before = await call(ue, null, '?action=schedule&program=57951798456');
   assert.equal(before.body.source, 'hubspot'); assert.equal(before.body.schedule, null);
-  assert.deepEqual(before.body.hubspot.rows, [{ date: '2026-08-10', amount: 1750 }, { date: '2026-10-10', amount: 1708.33 }]);
-  assert.equal((await call(ue, { action: 'schedule-save', programId: '57951798456', rows: [{ date: '2026-08-10', amount: '' }] })).status, 400);
-  const rows = [{ date: '2026-08-10', amount: '1750' }, { date: '2026-10-10', amount: '2000' }, { date: '2027-01-10', amount: '2000' }];
+  assert.deepEqual(before.body.hubspot.rows, [{ date: null, amount: 1750 }, { date: '2026-10-10', amount: 1708.33 }]);
+  assert.equal((await call(ue, { action: 'schedule-save', programId: '57951798456', rows: [{ amount: '' }, { date: '2026-10-10', amount: 5 }] })).status, 400);
+  const rows = [{ date: '', amount: '1750' }, { date: '2026-10-10', amount: '2000' }, { date: '2027-01-10', amount: '2000' }];
   const s = await call(ue, { action: 'schedule-save', programId: '57951798456', rows });
   assert.equal(s.status, 200, JSON.stringify(s.body)); assert.equal(s.body.hubspotError, null); assert.equal(s.body.total, 5750);
   assert.deepEqual(s.body.clearedDepositOverride, ['otago-borneo']);
   const patch = hsPatches.at(-1);
-  assert.equal(patch.payment_amount_3, '2000'); assert.equal(patch.payment_date_3, '2027-01-10'); assert.equal(patch.payment_amount_4, ''); assert.equal(Object.keys(patch).length, 20);
+  assert.equal(patch.payment_date_1, '', 'deposit: due on application'); assert.equal(patch.payment_amount_3, '2000'); assert.equal(patch.payment_date_3, '2027-01-10'); assert.equal(patch.payment_amount_4, ''); assert.equal(Object.keys(patch).length, 20);
   const after = await call(ue, null, '?action=schedule&program=57951798456');
   assert.equal(after.body.source, 'dashboard'); assert.equal(after.body.inSync, true); assert.ok(after.body.schedule.syncedAt);
   const [trip] = (await call(ue, null, '?action=trips')).body.trips;
@@ -201,7 +206,7 @@ await t('schedule: edits made straight in HubSpot are flagged; a failed copy is 
   hsProgram.payment_amount_2 = '1500';
   assert.equal((await call(ue, null, '?action=schedule&program=57951798456')).body.inSync, false);
   hsFail = true;
-  const s = await call(ue, { action: 'schedule-save', programId: '57951798456', rows: [{ date: '2026-08-10', amount: 1750 }, { date: '2026-12-10', amount: 4000 }] });
+  const s = await call(ue, { action: 'schedule-save', programId: '57951798456', rows: [{ amount: 1750 }, { date: '2026-12-10', amount: 4000 }] });
   assert.equal(s.status, 200); assert.match(s.body.hubspotError, /403 — the HubSpot private app needs write access/); assert.match(s.body.note, /Copy to HubSpot again/);
   assert.match((await call(ue, null, '?action=trips')).body.trips[0].schedule.error, /403/);
   assert.equal((await call(ue, { action: 'schedule-resync', programId: '57951798456' })).status, 502);

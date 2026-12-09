@@ -384,14 +384,14 @@ function tripDialog(t) {
     <div class="sched" id="tSched"></div>
     <div class="field"><label>Link name</label><input id="tS" value="${esc(t.slug)}"${!isNew && t.applications ? ' disabled' : ''}><span class="help">${esc(APPLY_SITE)}/<strong id="tSprev">${esc(t.slug)}</strong>${!isNew && t.applications ? ' — can\'t change once there are applications.' : ''}</span></div>
     <div class="row2"><div class="field"><label>School (shown to applicants)</label><input id="tSc" value="${esc(t.school || '')}"></div><div class="field"><label>Destination (deal name: "Student — Destination")</label><input id="tD" value="${esc(t.destination || '')}"></div></div>
-    <div class="row2"><div class="field"><label>Deposit override</label><input id="tDep" type="number" step="0.01" value="${esc(t.deposit ?? '')}" placeholder="from the payment schedule"><span class="help hidden" id="tDepHelp">The deposit is payment 1 of the schedule above.</span></div><div class="field"><label>Currency override</label><input id="tCur" value="${esc(t.currency || '')}" placeholder="from the program"></div></div>
+    <div class="row2"><div class="field"><label>Currency override</label><input id="tCur" value="${esc(t.currency || '')}" placeholder="from the program"></div><div></div></div>
     <div class="row2"><div class="field"><label>Close automatically after</label><input id="tClose" type="date" value="${esc(t.closes_on ? String(t.closes_on).slice(0, 10) : '')}"></div><div class="field"><label>Places (closes when this many have paid)</label><input id="tCap" type="number" value="${esc(t.capacity ?? '')}"></div></div>
     <label class="check"><input type="checkbox" id="tO"${t.open ? ' checked' : ''}><span>Open for applications</span></label>
     <div class="field"><label>Note (staff only)</label><input id="tN" value="${esc(t.note || '')}"></div>
     <p class="lint lint--error hidden" id="tErr"></p>
     <div class="acts"><button class="btn btn--primary" id="tSave">Save</button>${!isNew && !t.applications ? '<button class="btn btn--danger btn--sm" id="tDel">Delete link</button>' : ''}</div></div>`);
   const sel = d.querySelector('#tP');
-  const sched = scheduleEditor(d, () => sel.value, () => d.querySelector('#tCur').value || S.programs.find((x) => x.id === sel.value)?.currency || 'NZD');
+  const sched = scheduleEditor(d, t, () => d.querySelector('#tCur').value || S.programs.find((x) => x.id === sel.value)?.currency || 'NZD');
   if (t.program_id) sched.load(t.program_id);
   sel.addEventListener('change', () => {
     sched.load(sel.value);
@@ -408,7 +408,7 @@ function tripDialog(t) {
     // Check the schedule before saving anything, so a typo doesn't leave the link saved and the schedule not.
     if (sched.dirty()) { const c = cleanSchedule(sched.rows()); if (c.error) { err.textContent = c.error; err.classList.remove('hidden'); return; } }
     try {
-      await api('POST', {}, { action: 'trip-save', trip: { originalSlug: isNew ? '' : t.slug, slug: d.querySelector('#tS').value, program_id: sel.value, program_name: p?.name, school: d.querySelector('#tSc').value, destination: d.querySelector('#tD').value, deposit: sched.managed() ? '' : d.querySelector('#tDep').value, currency: d.querySelector('#tCur').value, closes_on: d.querySelector('#tClose').value, capacity: d.querySelector('#tCap').value, open: d.querySelector('#tO').checked, note: d.querySelector('#tN').value } });
+      await api('POST', {}, { action: 'trip-save', trip: { originalSlug: isNew ? '' : t.slug, slug: d.querySelector('#tS').value, program_id: sel.value, program_name: p?.name, school: d.querySelector('#tSc').value, destination: d.querySelector('#tD').value, deposit: sched.managed() ? '' : (t.deposit ?? ''), currency: d.querySelector('#tCur').value, closes_on: d.querySelector('#tClose').value, capacity: d.querySelector('#tCap').value, open: d.querySelector('#tO').checked, note: d.querySelector('#tN').value } });
       if (sched.dirty()) {
         const r = await api('POST', {}, { action: 'schedule-save', programId: sel.value, rows: sched.rows() });
         if (r.hubspotError) { d.close(); notice('bad', esc(r.note)); renderTrips(); return; }
@@ -427,18 +427,14 @@ const money = (n) => (n == null || n === '' ? '' : Number(n).toLocaleString('en-
  * Program (shared by every link to it). Shows the dashboard's schedule, or —
  * when there isn't one — HubSpot's, ready to take over by editing and saving.
  */
-function scheduleEditor(d, programId, currency) {
+function scheduleEditor(d, t, currency) {
   const box = d.querySelector('#tSched');
   const st = { rows: [], loadedRows: '[]', info: null, program: null, gen: false };
-  const depInput = () => d.querySelector('#tDep');
+  const oldOverride = t.deposit != null && t.deposit !== '' ? Number(t.deposit) : null; // from before schedules lived here
   const isDirty = () => JSON.stringify(st.rows) !== st.loadedRows;
   const managed = () => st.info?.source === 'dashboard' || (isDirty() && st.rows.some((r) => r.amount !== '' || r.date));
 
-  function syncDeposit() {
-    const m = managed();
-    depInput().disabled = m; d.querySelector('#tDepHelp')?.classList.toggle('hidden', !m);
-    if (m) depInput().value = '';
-  }
+  function syncDeposit() { /* the deposit is always payment 1 of the schedule */ }
 
   function render() {
     if (!st.program) { box.innerHTML = ''; syncDeposit(); return; }
@@ -448,26 +444,28 @@ function scheduleEditor(d, programId, currency) {
       ? (i.schedule.error
         ? `<span class="chip chip--bad">Not copied to HubSpot</span> <span class="em">${esc(i.schedule.error)}</span> <button class="btn btn--sm" data-act="resync">Copy to HubSpot again</button>`
         : `<span class="chip chip--live">Set here</span> <span class="em">copied to HubSpot${i.schedule.syncedAt ? ` ${esc(when(i.schedule.syncedAt))}` : ''}${i.schedule.updatedBy ? ` · last edited by ${esc(i.schedule.updatedBy)}` : ''}</span>`)
-      : `<span class="chip chip--info">From HubSpot</span> <span class="em">${st.rows.length ? 'Edit and save to manage it here from now on.' : 'HubSpot has no schedule for this trip — add one.'}</span>`;
+      : `<span class="chip chip--info">From HubSpot</span> <span class="em">${i.hubspot?.rows?.length ? 'Edit and save to manage it here from now on.' : 'HubSpot has no schedule for this trip — add one.'}</span>`;
     const drift = i.source === 'dashboard' && i.inSync === false
       ? `<p class="lint lint--warn">HubSpot's schedule was changed directly since it was saved here. Saving overwrites HubSpot with this one. <button class="btn btn--sm" data-act="take-hs">Use HubSpot's instead</button></p>` : '';
+    const legacy = oldOverride != null && !managed() && Math.abs(oldOverride - Number(st.rows[0]?.amount || 0)) > 0.005
+      ? `<p class="lint lint--warn">This link has an old deposit override of ${cur} ${esc(money(oldOverride))}, which applicants are charged instead of the deposit below. Saving a schedule here replaces it.</p>` : '';
     const paid = i.paid ? `<p class="lint lint--warn">${i.paid} famil${i.paid === 1 ? 'y has' : 'ies have'} already paid a deposit for this trip — changes apply to them too (the portal re-works what each family owes from the new schedule).</p>` : '';
     const total = scheduleTotal(st.rows.filter((r) => r.amount !== '' && Number(r.amount) > 0));
     box.innerHTML = `<div class="field"><label>Payment schedule <span class="em">(shared by every link to this program)</span></label>
-      <div style="margin-bottom:6px">${source}</div>${drift}${paid}
+      <div style="margin-bottom:6px">${source}</div>${drift}${legacy}${paid}
       <table class="grid"><tr><th>#</th><th>Due</th><th>Amount (${cur})</th><th></th></tr>
         ${st.rows.map((r, n) => `<tr><td>${n === 0 ? 'Deposit' : n + 1}</td>
-          <td><input type="date" data-i="${n}" data-k="date" value="${esc(r.date)}"></td>
+          <td>${n === 0 ? '<span class="em">On application</span>' : `<input type="date" data-i="${n}" data-k="date" value="${esc(r.date)}">`}</td>
           <td><input type="number" step="0.01" min="0" class="num" data-i="${n}" data-k="amount" value="${esc(r.amount)}"></td>
-          <td><button class="btn btn--sm" data-del="${n}" title="Remove">✕</button></td></tr>`).join('')}
+          <td>${n === 0 ? '' : `<button class="btn btn--sm" data-del="${n}" title="Remove">✕</button>`}</td></tr>`).join('')}
         <tr><td></td><td><strong>Total</strong></td><td><strong id="schedTotal">${cur} ${esc(money(total))}</strong></td><td></td></tr></table>
       <div class="acts" style="margin-top:6px">${st.rows.length < MAX_ROWS ? '<button class="btn btn--sm" data-act="add">+ Add payment</button>' : `<span class="em">HubSpot holds up to ${MAX_ROWS} payments.</span>`}
         <button class="btn btn--sm" data-act="gen">${st.gen ? 'Hide' : 'Fill in'} equal instalments…</button>
         ${i.source === 'dashboard' ? '<button class="btn btn--sm" data-act="clear" title="Stop managing it here; HubSpot is left as it is">Use HubSpot\'s schedule instead</button>' : ''}</div>
       ${st.gen ? `<div class="gen" style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:8px">
         <div class="row2"><div class="field"><label>Trip price (${cur})</label><input id="gP" type="number" step="0.01" value="${esc(total || '')}"></div><div class="field"><label>Deposit</label><input id="gD" type="number" step="0.01" value="${esc(st.rows[0]?.amount ?? '')}"></div></div>
-        <div class="row2"><div class="field"><label>Deposit due</label><input id="gDd" type="date" value="${esc(st.rows[0]?.date || '')}"></div><div class="field"><label>Instalments after the deposit</label><input id="gN" type="number" min="1" max="${MAX_ROWS - 1}" value="4"></div></div>
-        <div class="row2"><div class="field"><label>First instalment due</label><input id="gF" type="date"></div><div class="field"><label>Months between instalments</label><input id="gM" type="number" min="1" max="12" value="1"></div></div>
+        <div class="row2"><div class="field"><label>Instalments after the deposit</label><input id="gN" type="number" min="1" max="${MAX_ROWS - 1}" value="4"></div><div class="field"><label>Months between instalments</label><input id="gM" type="number" min="1" max="12" value="1"></div></div>
+        <div class="row2"><div class="field"><label>First instalment due</label><input id="gF" type="date"><span class="help">The deposit is due on application.</span></div><div></div></div>
         <p class="lint lint--error hidden" id="gErr"></p><button class="btn btn--sm btn--primary" data-act="fill">Replace the rows above</button></div>` : ''}
     </div>`;
     syncDeposit();
@@ -487,11 +485,11 @@ function scheduleEditor(d, programId, currency) {
     if (act === 'gen') { st.gen = !st.gen; return render(); }
     if (act === 'fill') {
       const v = (id) => box.querySelector(id).value;
-      const g = generateSchedule({ price: v('#gP'), deposit: v('#gD'), depositDate: v('#gDd'), count: v('#gN'), firstDate: v('#gF'), everyMonths: v('#gM') });
+      const g = generateSchedule({ price: v('#gP'), deposit: v('#gD'), count: v('#gN'), firstDate: v('#gF'), everyMonths: v('#gM') });
       if (g.error) { const el = box.querySelector('#gErr'); el.textContent = g.error; el.classList.remove('hidden'); return; }
-      st.rows = g.rows.map((r) => ({ date: r.date, amount: String(r.amount) })); st.gen = false; return render();
+      st.rows = g.rows.map((r) => ({ date: r.date || '', amount: String(r.amount) })); st.gen = false; return render();
     }
-    if (act === 'take-hs') { st.rows = (st.info.hubspot?.rows || []).map((r) => ({ date: r.date, amount: String(r.amount) })); return render(); }
+    if (act === 'take-hs') { st.rows = (st.info.hubspot?.rows || []).map((r, n) => ({ date: n === 0 ? '' : r.date || '', amount: String(r.amount) })); return render(); }
     try {
       if (act === 'resync') { await api('POST', {}, { action: 'schedule-resync', programId: st.program }); toast('Copied to HubSpot'); return load(st.program); }
       if (act === 'clear') {
@@ -509,7 +507,8 @@ function scheduleEditor(d, programId, currency) {
       if (st.program !== id) return; // switched program while loading
       st.info = info;
       const src = info.source === 'dashboard' ? info.schedule.rows : (info.hubspot?.rows || []);
-      st.rows = src.map((r) => ({ date: r.date || '', amount: String(r.amount) }));
+      st.rows = src.map((r, n) => ({ date: n === 0 ? '' : r.date || '', amount: String(r.amount) }));
+      if (!st.rows.length) st.rows = [{ date: '', amount: '' }];
       st.loadedRows = JSON.stringify(st.rows); // HubSpot's rows only become "set here" once they're edited and saved
       if (info.hubspotError) toast(`Couldn't read HubSpot's schedule: ${esc(info.hubspotError)}`);
       render();
