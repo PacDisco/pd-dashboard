@@ -7,13 +7,16 @@ import { readFileSync, existsSync } from 'node:fs';
 import { join, extname } from 'node:path';
 import pg from 'pg';
 import { chromium } from 'playwright';
-import handler, { __setSql } from '../netlify/functions/apply-forms.mjs';
+import handler, { __setSql, __setHubspotFetch } from '../netlify/functions/apply-forms.mjs';
 
 const pool = new pg.Pool({ connectionString: process.env.TEST_PG_URL || 'postgres://postgres@127.0.0.1:55432/apply' });
 const toText = (strings, vals) => strings.reduce((acc, s, i) => acc + s + (i < vals.length ? `$${i + 1}` : ''), '');
 const sql = async (strings, ...vals) => (await pool.query(toText(strings, vals), vals)).rows;
 sql.query = async (text, params = []) => (await pool.query(text, params)).rows;
 __setSql(sql);
+process.env.HUBSPOT_TOKEN = 'tok';
+__setHubspotFetch(async () => new Response(JSON.stringify({ id: '9', url: 'https://cdn.example/hubfs/referral-materials/flyer.pdf', size: 20 }), { status: 201 }));
+await pool.query('TRUNCATE referral_materials').catch(() => {});
 await pool.query('TRUNCATE referral_logins, referral_codes, referrals CASCADE');
 await pool.query(`DELETE FROM referral_settings`);
 await pool.query(`INSERT INTO referral_codes (code, email, first_name, last_name, basis, clicks, last_login_at) VALUES
@@ -117,6 +120,33 @@ try {
     const s = (await pool.query(`SELECT settings FROM referral_settings WHERE id = 'pd'`)).rows[0].settings;
     assert.equal(s.kinds.agent.commission, 15);
     assert.equal(s.referrerReward, 250, 'student settings kept');
+  });
+  await t('materials: upload a file, add a link and a text, tagged by type', async () => {
+    await page.click('[data-view=materials]');
+    await page.click('#mt-add');
+    await page.setInputFiles('#md-file', { name: 'Agent flyer.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4 test') });
+    await page.check('[data-kind=agent]');
+    await page.fill('#md-desc', 'Print-ready A4');
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/mat-1-dialog.png` });
+    await page.click('dialog [data-ok]');
+    await page.waitForSelector('#lbody tr[data-id]');
+    await page.click('#mt-add');
+    await page.check('input[name=md-mode][value=link]');
+    await page.fill('#md-title', 'Social media graphics (Canva)'); await page.fill('#md-url', 'https://www.canva.com/design/abc');
+    await page.click('dialog [data-ok]');
+    await page.waitForFunction(() => document.querySelectorAll('#lbody tr[data-id]').length === 2);
+    await page.click('#mt-add');
+    await page.check('input[name=md-mode][value=text]');
+    await page.fill('#md-title', 'Email to families'); await page.fill('#md-body', 'Hi! Have a look at Pacific Discovery for a gap year: {link}');
+    await page.check('[data-kind=agent]'); await page.check('[data-kind=instructor]');
+    await page.click('dialog [data-ok]');
+    await page.waitForFunction(() => document.querySelectorAll('#lbody tr[data-id]').length === 3);
+    const rows = (await pool.query(`SELECT title, mode, kinds, url FROM referral_materials ORDER BY sort`)).rows;
+    assert.deepEqual(rows.map((r) => [r.title, r.mode, r.kinds]), [['Agent flyer', 'file', ['agent']], ['Social media graphics (Canva)', 'link', []], ['Email to families', 'text', ['agent', 'instructor']]]);
+    assert.equal(rows[0].url, 'https://cdn.example/hubfs/referral-materials/flyer.pdf');
+    await page.click('#lbody tr[data-id]:nth-child(3) [data-up]');
+    await page.waitForFunction(() => /Email to families/.test(document.querySelector('#lbody tr[data-id]:nth-child(2)')?.textContent || ''));
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/mat-2-list.png`, fullPage: true });
   });
   assert.deepEqual(errors, []);
 } finally { await browser.close(); server.close(); await pool.end(); }

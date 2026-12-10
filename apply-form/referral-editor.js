@@ -419,7 +419,7 @@ async function renderLinks({ reload = true } = {}) {
   }
   const d = L.data; const t = d.totals || {};
   const due = d.referrals.filter((r) => r.reward_status === 'due');
-  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['settings', 'Rewards & wording']];
+  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['materials', 'Materials'], ['settings', 'Rewards & wording']];
   $('#app').innerHTML = `<div class="page">
     ${d.warning ? `<div class="notice notice--warn" style="border-radius:10px;margin-bottom:14px">${esc(d.warning)}</div>` : ''}
     <div class="kpis">
@@ -438,6 +438,7 @@ async function renderLinks({ reload = true } = {}) {
   $$('[data-view]').forEach((b) => b.onclick = () => { L.view = b.dataset.view; renderLinks({ reload: false }); });
   let qt; $('#lq')?.addEventListener('input', (e) => { clearTimeout(qt); qt = setTimeout(() => { L.q = e.target.value; renderLinks(); }, 400); });
   if (L.view === 'settings') return linksSettings();
+  if (L.view === 'materials') return linksMaterials();
   if (L.view === 'people') return linksPeople();
   return linksFriends(L.view === 'due' ? due : d.referrals, L.view === 'due');
 }
@@ -642,6 +643,105 @@ function linksSettings() {
     try { const o = await api('POST', {}, { action: 'referral-links-settings', settings: L.form }); d.saved = o.saved; d.settings = o.settings; d.updatedAt = o.updatedAt; L.form = JSON.parse(JSON.stringify(o.saved || {})); toast('Saved. Referrers and friends see the new wording now.'); }
     catch (err) { $('#ls-err').textContent = err.message; } finally { e.target.disabled = false; }
   });
+}
+
+// ── materials: files, links and ready-to-send texts on each referrer's page ──
+const MODE_LABEL = { file: 'File', link: 'Link', text: 'Text to copy' };
+const MAX_UPLOAD = 4 * 1024 * 1024;
+const fmtSize = (n) => (!n ? '' : n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const forWho = (kinds) => (!kinds?.length ? '<span class="chip chip--live">Everyone</span>' : kinds.map((k) => `<span class="chip chip--info">${esc(KIND_LABELS[k] || k)}</span>`).join(' '));
+
+function linksMaterials() {
+  const d = S.links.data;
+  const list = d.materials;
+  const editable = !!S.user?.canPublish;
+  if (list === null) { $('#lbody').innerHTML = '<div class="notice notice--warn" style="border-radius:10px">Run the latest MIGRATION-referral-links.sql in Neon to turn on materials.</div>'; return; }
+  const q = S.links.q.trim().toLowerCase();
+  const shown = q ? list.filter((m) => `${m.title} ${m.description || ''} ${m.file_name || ''}`.toLowerCase().includes(q)) : list;
+  $('#lbody').innerHTML = `
+    <div class="panel"><h2 class="serif">Materials</h2>
+      <p class="sub">Brochures, graphics, slides and ready-to-send messages. Each referrer sees the ones tagged for their type on their page at <a href="${esc(d.applySite || 'https://apply.pacificdiscovery.org')}/referrals" target="_blank" rel="noopener">/referrals</a>, next to a QR code of their own link. Texts fill in <code>{link}</code>, <code>{referrer}</code>, <code>{org}</code> and <code>{discount}</code> for each person.</p>
+      ${editable ? '<div class="acts" style="justify-content:flex-start"><button class="btn btn--primary" type="button" id="mt-add">Add material</button></div>' : '<p class="help">Only a publisher (admin or admissions lead) can change materials.</p>'}</div>
+    ${shown.length ? `<div style="overflow-x:auto"><table class="grid"><thead><tr><th></th><th>Material</th><th>Type</th><th>Shown to</th><th class="num">Downloads</th><th>Status</th><th></th></tr></thead><tbody>
+      ${shown.map((m, i) => `<tr data-id="${esc(m.id)}">
+        <td style="white-space:nowrap">${editable && !q ? `<button class="btn btn--link" data-up ${i === 0 ? 'disabled' : ''} aria-label="Move up">↑</button> <button class="btn btn--link" data-down ${i === shown.length - 1 ? 'disabled' : ''} aria-label="Move down">↓</button>` : ''}</td>
+        <td><div class="nm">${esc(m.title)}</div>${m.description ? `<div class="em">${esc(m.description)}</div>` : ''}
+          <div class="em">${m.mode === 'text' ? esc((m.body || '').slice(0, 90)) + ((m.body || '').length > 90 ? '…' : '') : `<a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.file_name || m.url)}</a>${m.file_size ? ` · ${fmtSize(m.file_size)}` : ''}`}</div></td>
+        <td>${esc(MODE_LABEL[m.mode] || m.mode)}</td>
+        <td>${forWho(m.kinds)}</td>
+        <td class="num">${m.mode === 'text' ? '—' : m.downloads}</td>
+        <td>${m.active ? '<span class="chip chip--live">Shown</span>' : '<span class="chip chip--draft">Hidden</span>'}</td>
+        <td style="white-space:nowrap">${editable ? `<button class="btn btn--sm" data-edit>Edit</button> <button class="btn btn--sm" data-toggle>${m.active ? 'Hide' : 'Show'}</button> <button class="btn btn--sm btn--danger" data-del>Delete</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>` : `<div class="panel">${q ? 'No materials match.' : 'No materials yet. Add a brochure, a social graphic or an email template.'}</div>`}`;
+  $('#mt-add')?.addEventListener('click', () => materialDialog(null));
+  const order = async (ids) => { try { await api('POST', {}, { action: 'referral-material-order', ids }); renderLinks(); } catch (err) { toast(esc(err.message), 7000); } };
+  $$('#lbody tr[data-id]').forEach((tr) => {
+    const m = list.find((x) => x.id === tr.dataset.id);
+    const i = list.indexOf(m);
+    tr.querySelector('[data-edit]')?.addEventListener('click', () => materialDialog(m));
+    tr.querySelector('[data-up]')?.addEventListener('click', () => { const ids = list.map((x) => x.id); [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]]; order(ids); });
+    tr.querySelector('[data-down]')?.addEventListener('click', () => { const ids = list.map((x) => x.id); [ids[i + 1], ids[i]] = [ids[i], ids[i + 1]]; order(ids); });
+    tr.querySelector('[data-toggle]')?.addEventListener('click', async (e) => {
+      e.target.disabled = true;
+      try { await api('POST', {}, { action: 'referral-material-save', ...materialPayload(m), active: !m.active }); renderLinks(); }
+      catch (err) { toast(esc(err.message), 7000); e.target.disabled = false; }
+    });
+    tr.querySelector('[data-del]')?.addEventListener('click', async () => {
+      if (!(await confirmDialog('Delete this material?', `“${m.title}” disappears from referrers' pages. ${m.mode === 'file' ? 'The file stays in HubSpot File Manager.' : ''}`, 'Delete'))) return;
+      try { await api('POST', {}, { action: 'referral-material-delete', id: m.id }); toast('Deleted.'); renderLinks(); }
+      catch (err) { toast(esc(err.message), 7000); }
+    });
+  });
+}
+
+const materialPayload = (m) => ({ id: m.id, title: m.title, description: m.description || '', kinds: m.kinds || [], mode: m.mode, url: m.url || '', body: m.body || '',
+  fileName: m.file_name || '', fileSize: m.file_size || '', mime: m.mime || '', fileId: m.hubspot_file_id || '', active: m.active });
+
+function materialDialog(m) {
+  const cur = m ? materialPayload(m) : { mode: 'file', kinds: [], active: true };
+  const d = openDialog(`<div class="dlg-head"><h2 class="serif">${m ? 'Edit material' : 'Add material'}</h2></div><div class="dlg-body">
+    <div class="field"><label for="md-title">Title</label><input type="text" id="md-title" value="${esc(cur.title || '')}" placeholder="e.g. 2027 program brochure"></div>
+    <div class="field"><label for="md-desc">Description <span class="help">(optional)</span></label><input type="text" id="md-desc" value="${esc(cur.description || '')}" placeholder="e.g. Print-ready A4, all programs"></div>
+    <div class="field"><span class="lbl" style="font-weight:600;font-size:13px">Shown to</span>
+      <div style="display:flex;gap:14px;flex-wrap:wrap">${KINDS.map((k) => `<label class="check" style="margin:0"><input type="checkbox" data-kind="${k}" ${cur.kinds.includes(k) ? 'checked' : ''}><span>${esc(KIND_LABELS[k])}</span></label>`).join('')}</div>
+      <span class="help">Tick none to show it to everyone.</span></div>
+    <div class="field"><span class="lbl" style="font-weight:600;font-size:13px">What is it?</span>
+      <div style="display:flex;gap:14px;flex-wrap:wrap">${Object.entries(MODE_LABEL).map(([k, l]) => `<label class="check" style="margin:0"><input type="radio" name="md-mode" value="${k}" ${cur.mode === k ? 'checked' : ''}><span>${k === 'file' ? 'Upload a file' : k === 'link' ? 'A link (Canva, Drive, Dropbox…)' : l}</span></label>`).join('')}</div></div>
+    <div data-mode="file"><div class="field"><label for="md-file">File <span class="help">(PDF, image, slides… up to 4 MB)</span></label><input type="file" id="md-file">
+      <span class="help" id="md-cur">${cur.mode === 'file' && cur.url ? `Current: <a href="${esc(cur.url)}" target="_blank" rel="noopener">${esc(cur.fileName || 'file')}</a>${cur.fileSize ? ` (${fmtSize(cur.fileSize)})` : ''}. Choose a file to replace it.` : 'Bigger files: upload them to HubSpot File Manager or Google Drive and add them as a link.'}</span></div></div>
+    <div data-mode="link"><div class="field"><label for="md-url">Link</label><input type="url" id="md-url" value="${esc(cur.mode === 'link' ? cur.url : '')}" placeholder="https://"><span class="help">Make sure anyone with the link can view it.</span></div></div>
+    <div data-mode="text"><div class="field"><label for="md-body">Text</label><textarea id="md-body" rows="7" placeholder="Hi! I wanted to share Pacific Discovery with you… {link}">${esc(cur.mode === 'text' ? cur.body : '')}</textarea>
+      <span class="help">Placeholders: <code>{link}</code> their link, <code>{referrer}</code> their first name, <code>{org}</code> “ from Agency” for agents, <code>{discount}</code> the friend discount.</span></div></div>
+    <label class="check"><input type="checkbox" id="md-active" ${cur.active ? 'checked' : ''}><span>Show it on referrers' pages</span></label>
+    <p class="help" id="md-err" style="color:var(--bad)"></p>
+    <div class="acts"><button class="btn" data-x>Cancel</button><button class="btn btn--primary" data-ok>${m ? 'Save' : 'Add'}</button></div></div>`);
+  const modeNow = () => d.querySelector('input[name=md-mode]:checked').value;
+  const showMode = () => d.querySelectorAll('[data-mode]').forEach((el) => el.classList.toggle('hidden', el.dataset.mode !== modeNow()));
+  d.querySelectorAll('input[name=md-mode]').forEach((r) => r.addEventListener('change', showMode)); showMode();
+  d.querySelector('[data-x]').onclick = () => d.close();
+  d.querySelector('[data-ok]').onclick = async (e) => {
+    const err = d.querySelector('#md-err'); err.textContent = '';
+    const out = { ...cur, title: d.querySelector('#md-title').value, description: d.querySelector('#md-desc').value, mode: modeNow(),
+      kinds: [...d.querySelectorAll('[data-kind]:checked')].map((c) => c.dataset.kind), active: d.querySelector('#md-active').checked, action: 'referral-material-save' };
+    if (out.mode === 'link') out.url = d.querySelector('#md-url').value;
+    if (out.mode === 'text') out.body = d.querySelector('#md-body').value;
+    const file = out.mode === 'file' ? d.querySelector('#md-file').files[0] : null;
+    if (out.mode === 'file' && !file && !(cur.mode === 'file' && cur.url)) { err.textContent = 'Choose a file to upload.'; return; }
+    if (file && file.size > MAX_UPLOAD) { err.textContent = `That file is ${fmtSize(file.size)}. Files over 4 MB need adding as a link (HubSpot File Manager, Google Drive or Canva).`; return; }
+    e.target.disabled = true;
+    try {
+      if (file) {
+        e.target.textContent = 'Uploading…';
+        const data = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = () => rej(new Error('Could not read the file.')); r.readAsDataURL(file); });
+        const up = await api('POST', {}, { action: 'referral-material-upload', fileName: file.name, mime: file.type, data });
+        Object.assign(out, { url: up.url, fileName: up.fileName, fileSize: up.size, mime: up.mime, fileId: up.fileId });
+        if (!out.title.trim()) out.title = file.name.replace(/\.[^.]+$/, '');
+      }
+      e.target.textContent = 'Saving…';
+      await api('POST', {}, out);
+      d.close(); toast(m ? 'Saved.' : 'Added. Referrers see it on their page now.'); renderLinks();
+    } catch (x) { err.textContent = x.message; e.target.disabled = false; e.target.textContent = m ? 'Save' : 'Add'; }
+  };
 }
 
 boot();

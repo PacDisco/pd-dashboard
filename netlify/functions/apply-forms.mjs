@@ -31,6 +31,10 @@
 //   POST referral-reward      { id, status, note }     mark a reward paid / due / void (admin/admissions)
 //   POST referral-links-sweep                          check every referred friend now, via pd-apply
 //   POST referral-check       { email }                would this email qualify for a link? via pd-apply
+//   POST referral-material-save   { id?, title, description, kinds[], mode, url, body, active }  add/edit a material (publish role)
+//   POST referral-material-upload { fileName, mime, data (base64) }  → HubSpot File Manager → { url, size, fileId }
+//   POST referral-material-delete { id }      remove from the list (the HubSpot file stays)
+//   POST referral-material-order  { ids[] }   new order
 //   GET  quiz-programs                → { programs: [{ slug, name, status, url }] }  (program pages for the quiz result picker)
 //   POST jotform-add { step, field }  create the question in the Jotform form → { qid, name }
 //   GET  applications ?status=&q=&limit=
@@ -210,6 +214,10 @@ export default async (req, context, deps = {}) => {
       case "referral-code-create": return await referralCodeCreate(body, user);
       case "referral-code-update": return await referralCodeUpdate(body, user);
       case "referral-code-edit": return await referralCodeEdit(body, user);
+      case "referral-material-save": return await referralMaterialSave(body, user);
+      case "referral-material-upload": return await referralMaterialUpload(body, user);
+      case "referral-material-delete": return await referralMaterialDelete(body, user);
+      case "referral-material-order": return await referralMaterialOrder(body, user);
       case "referral-code-send": return await referralLinkService("send-link", { code: body.code }, user);
       case "referral-reward": return await referralReward(body, user);
       case "referral-links-sweep": return await referralLinkService("sweep", {}, user);
@@ -738,7 +746,7 @@ export async function referralLinks(url) {
             coalesce(sum(reward_amount) FILTER (WHERE reward_status = 'paid'), 0)::float AS paid_amount
        FROM referrals WHERE source = 'link'`))[0];
   return { settings: mergeLinkSettings(saved?.settings || {}), saved: saved?.settings || {}, updatedAt: saved?.updated_at || null, updatedBy: saved?.updated_by || null,
-    defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes, referrals, totals, applySite: applySite() };
+    defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes, referrals, totals, applySite: applySite(), materials: await listMaterials() };
 }
 
 export async function referralLinksSettings(body, user) {
@@ -847,6 +855,87 @@ async function referralLinkService(route, payload, user) {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) return json({ error: data.error || `pd-apply returned ${r.status}` }, r.status === 404 || r.status === 409 ? r.status : 502);
   return json({ ok: true, ...data });
+}
+
+// ── referral materials (shown on each referrer's /referrals page, by type) ──
+
+export const MATERIAL_MAX_BYTES = 4 * 1024 * 1024; // Netlify function payloads cap at ~6 MB (base64 adds a third)
+export const MATERIAL_FOLDER = "/referral-materials";
+const MATERIAL_MODES = ["file", "link", "text"];
+
+async function listMaterials() {
+  try {
+    return await db().query(`SELECT * FROM referral_materials ORDER BY sort, created_at`);
+  } catch (err) { if (/referral_materials/.test(err.message)) return null; throw err; } // null → table missing
+}
+
+/** Add or edit one material. */
+export async function referralMaterialSave(body, user) {
+  if (!user?.canPublish) return json({ error: "Only a publisher (admin or admissions lead) can change materials." }, 403);
+  const title = String(body.title || "").trim().slice(0, 160);
+  if (!title) return json({ error: "Give it a title." }, 422);
+  const mode = MATERIAL_MODES.includes(body.mode) ? body.mode : null;
+  if (!mode) return json({ error: "Choose file, link or text." }, 422);
+  const kinds = [...new Set((Array.isArray(body.kinds) ? body.kinds : []).filter((k) => cleanKind(k) === k))];
+  const url = String(body.url || "").trim();
+  const text = String(body.body || "").trim().slice(0, 5000);
+  if (mode !== "text" && !/^https:\/\/[^\s]+$/i.test(url)) return json({ error: mode === "file" ? "Upload the file first." : "Enter a link starting with https://" }, 422);
+  if (mode === "text" && !text) return json({ error: "Write the text." }, 422);
+  const vals = [title, String(body.description || "").trim().slice(0, 400) || null, kinds, mode, mode === "text" ? null : url,
+    mode === "file" ? String(body.fileName || "").slice(0, 200) || null : null, mode === "file" && Number(body.fileSize) > 0 ? Math.round(Number(body.fileSize)) : null,
+    mode === "file" ? String(body.mime || "").slice(0, 100) || null : null, mode === "file" ? String(body.fileId || "") || null : null,
+    mode === "text" ? text : null, body.active !== false];
+  try {
+    let row;
+    if (body.id) {
+      row = (await db().query(
+        `UPDATE referral_materials SET title = $2, description = $3, kinds = $4, mode = $5, url = $6, file_name = $7, file_size = $8, mime = $9,
+            hubspot_file_id = COALESCE($10, hubspot_file_id), body = $11, active = $12, updated_at = now() WHERE id = $1 RETURNING *`, [body.id, ...vals]))[0];
+      if (!row) return json({ error: "Material not found." }, 404);
+    } else {
+      row = (await db().query(
+        `INSERT INTO referral_materials (title, description, kinds, mode, url, file_name, file_size, mime, hubspot_file_id, body, active, created_by, sort)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, (SELECT coalesce(max(sort), 0) + 1 FROM referral_materials)) RETURNING *`,
+        [...vals, user.actor || user.email]))[0];
+    }
+    return json({ ok: true, material: row });
+  } catch (err) { if (/referral_materials/.test(err.message)) return json({ error: MIGRATION_HINT }, 500); throw err; }
+}
+
+/** Upload a file to HubSpot's File Manager (public but not indexed) → its CDN url. */
+export async function referralMaterialUpload(body, user) {
+  if (!user?.canPublish) return json({ error: "Only a publisher (admin or admissions lead) can upload materials." }, 403);
+  const token = process.env.HUBSPOT_TOKEN || process.env.HUBSPOT_PRIVATE_APP_TOKEN;
+  if (!token) return json({ error: "HUBSPOT_TOKEN is not set" }, 500);
+  const name = String(body.fileName || "").replace(/[^\w.\- ]+/g, "").trim().slice(0, 120);
+  if (!name) return json({ error: "The file needs a name." }, 422);
+  const bytes = Buffer.from(String(body.data || ""), "base64");
+  if (!bytes.length) return json({ error: "The file is empty." }, 422);
+  if (bytes.length > MATERIAL_MAX_BYTES) return json({ error: "Files over 4 MB can't be uploaded here. Put it in HubSpot File Manager, Google Drive or Canva and add it as a link." }, 413);
+  const form = new FormData();
+  form.append("file", new Blob([bytes], { type: String(body.mime || "application/octet-stream") }), name);
+  form.append("folderPath", MATERIAL_FOLDER);
+  form.append("options", JSON.stringify({ access: "PUBLIC_NOT_INDEXABLE", overwrite: false, duplicateValidationStrategy: "NONE" }));
+  const r = await _hsFetch("https://api.hubapi.com/files/v3/files", { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.url) {
+    const scope = r.status === 403 ? " The HubSpot private app needs the “files” scope." : "";
+    return json({ error: `HubSpot didn't accept the file (${r.status}).${scope} ${data.message || ""}`.trim() }, 502);
+  }
+  return json({ ok: true, url: data.url, fileId: String(data.id || ""), size: Number(data.size) || bytes.length, fileName: name, mime: String(body.mime || "") });
+}
+
+export async function referralMaterialDelete(body, user) {
+  if (!user?.canPublish) return json({ error: "Only a publisher (admin or admissions lead) can change materials." }, 403);
+  const rows = await db().query(`DELETE FROM referral_materials WHERE id = $1 RETURNING id`, [body.id]);
+  return rows[0] ? json({ ok: true }) : json({ error: "Material not found." }, 404);
+}
+
+export async function referralMaterialOrder(body, user) {
+  if (!user?.canPublish) return json({ error: "Only a publisher (admin or admissions lead) can change materials." }, 403);
+  const ids = Array.isArray(body.ids) ? body.ids.slice(0, 500) : [];
+  await db().query(`UPDATE referral_materials m SET sort = o.n FROM unnest($1::uuid[]) WITH ORDINALITY AS o(id, n) WHERE m.id = o.id`, [ids]);
+  return json({ ok: true });
 }
 
 let _hsFetch = (...a) => fetch(...a);

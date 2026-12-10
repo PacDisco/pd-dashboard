@@ -3,7 +3,7 @@
 // Needs TEST_PG_URL (a Postgres with MIGRATION-apply, -referral and -referral-links applied).
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { __setSql, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralCodeEdit, referralReward } from '../netlify/functions/apply-forms.mjs';
+import { __setSql, __setHubspotFetch, referralMaterialSave, referralMaterialUpload, referralMaterialDelete, referralMaterialOrder, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralCodeEdit, referralReward } from '../netlify/functions/apply-forms.mjs';
 
 const url = process.env.TEST_PG_URL;
 if (!url) { console.log('referral-links: skipped (set TEST_PG_URL)'); process.exit(0); }
@@ -97,6 +97,47 @@ await t('agents + instructors: add with type, agency and own rate; edit; per-typ
   assert.equal(badS.status, 422);
   const d = await referralLinks(new URL('https://x/?q=weg-wijs'));
   assert.equal(d.codes[0].org_name, 'Weg-Wijs');
+});
+
+await t('materials: upload to HubSpot, save file/link/text, validate, order, delete', async () => {
+  await pool.query('TRUNCATE referral_materials');
+  process.env.HUBSPOT_TOKEN = 'tok';
+  let sent;
+  __setHubspotFetch(async (url, init) => {
+    sent = { url, auth: init.headers.Authorization, form: init.body };
+    return new Response(JSON.stringify({ id: '777', url: 'https://12345.fs1.hubspotusercontent-na1.net/hubfs/12345/referral-materials/brochure.pdf', size: 11 }), { status: 201 });
+  });
+  assert.equal((await body(await referralMaterialUpload({ fileName: 'x.pdf', data: 'aGk=' }, outreach))).status, 403);
+  const up = await body(await referralMaterialUpload({ fileName: 'Brochure 2027!.pdf', mime: 'application/pdf', data: Buffer.from('hello brochure').toString('base64') }, admissions));
+  assert.equal(up.status, 200, JSON.stringify(up));
+  assert.equal(sent.url, 'https://api.hubapi.com/files/v3/files'); assert.equal(sent.auth, 'Bearer tok');
+  assert.equal(sent.form.get('folderPath'), '/referral-materials');
+  assert.equal(JSON.parse(sent.form.get('options')).access, 'PUBLIC_NOT_INDEXABLE');
+  assert.equal(sent.form.get('file').name, 'Brochure 2027.pdf');
+  const big = await body(await referralMaterialUpload({ fileName: 'big.pdf', data: Buffer.alloc(4 * 1024 * 1024 + 1).toString('base64') }, admissions));
+  assert.equal(big.status, 413);
+  __setHubspotFetch(async () => new Response(JSON.stringify({ message: 'missing scopes' }), { status: 403 }));
+  const noScope = await body(await referralMaterialUpload({ fileName: 'a.pdf', data: 'aGk=' }, admissions));
+  assert.equal(noScope.status, 502); assert.match(noScope.error, /“files” scope/);
+
+  const f = await body(await referralMaterialSave({ title: 'Brochure', mode: 'file', url: up.url, fileName: up.fileName, fileSize: up.size, mime: 'application/pdf', fileId: up.fileId, kinds: [] }, admissions));
+  assert.equal(f.status, 200); assert.deepEqual(f.material.kinds, []);
+  const l = await body(await referralMaterialSave({ title: 'Canva templates', mode: 'link', url: 'https://www.canva.com/design/x', kinds: ['agent', 'bogus', 'agent'] }, admissions));
+  assert.deepEqual(l.material.kinds, ['agent'], 'unknown types dropped, no duplicates');
+  const tx = await body(await referralMaterialSave({ title: 'Email', mode: 'text', body: 'Hi {referrer}, {link}', kinds: ['agent', 'instructor'] }, admissions));
+  assert.equal(tx.material.url, null);
+  assert.equal((await body(await referralMaterialSave({ title: 'Bad', mode: 'link', url: 'javascript:alert(1)' }, admissions))).status, 422);
+  assert.equal((await body(await referralMaterialSave({ title: '', mode: 'text', body: 'x' }, admissions))).status, 422);
+  assert.equal((await body(await referralMaterialSave({ title: 'x', mode: 'text', body: 'x' }, outreach))).status, 403);
+  const off = await body(await referralMaterialSave({ ...l.material, kinds: l.material.kinds, active: false, fileName: '', id: l.material.id }, admissions));
+  assert.equal(off.material.active, false);
+  let d = await referralLinks(new URL('https://x/'));
+  assert.deepEqual(d.materials.map((m) => m.title), ['Brochure', 'Canva templates', 'Email']);
+  await body(await referralMaterialOrder({ ids: [tx.material.id, f.material.id, l.material.id] }, admissions));
+  d = await referralLinks(new URL('https://x/'));
+  assert.deepEqual(d.materials.map((m) => m.title), ['Email', 'Brochure', 'Canva templates']);
+  assert.equal((await body(await referralMaterialDelete({ id: l.material.id }, admissions))).status, 200);
+  assert.equal((await referralLinks(new URL('https://x/'))).materials.length, 2);
 });
 
 await pool.end();

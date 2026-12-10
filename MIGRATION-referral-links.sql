@@ -81,3 +81,28 @@ ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS commission_value NUMERIC(10,
 ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS notes            TEXT;           -- e.g. which agreement/MoU the rate comes from
 ALTER TABLE referrals      ADD COLUMN IF NOT EXISTS referrer_kind    TEXT;
 ALTER TABLE referrals      ADD COLUMN IF NOT EXISTS reward_basis     TEXT;           -- how the reward was worked out, e.g. '10% of $14,500'
+
+-- ── Materials (Dec 2026): files, links and ready-to-send texts for referrers ──
+-- Managed in the dashboard (Referral links → Materials); shown on each
+-- referrer's /referrals page when tagged for their type. Uploaded files live in
+-- HubSpot's File Manager (folder /referral-materials); `url` is their CDN link.
+CREATE TABLE IF NOT EXISTS referral_materials (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title        TEXT NOT NULL,
+  description  TEXT,
+  kinds        TEXT[] NOT NULL DEFAULT '{}',          -- referrer types that see it; empty = everyone
+  mode         TEXT NOT NULL DEFAULT 'file',          -- 'file' | 'link' | 'text'
+  url          TEXT,                                  -- file or link
+  file_name    TEXT,
+  file_size    INTEGER,
+  mime         TEXT,
+  hubspot_file_id TEXT,
+  body         TEXT,                                  -- 'text': email/caption with {link} {referrer} {org} {discount}
+  sort         INTEGER NOT NULL DEFAULT 100,
+  active       BOOLEAN NOT NULL DEFAULT true,
+  downloads    INTEGER NOT NULL DEFAULT 0,
+  created_by   TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS referral_materials_sort_idx ON referral_materials (sort, created_at);

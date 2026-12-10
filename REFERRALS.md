@@ -108,6 +108,18 @@ Each link has a type: **Student / alum**, **Parent**, **Agent** or **Instructor*
 - **Wording by type:** an agent's invite says "Heleen V. from Weg-Wijs recommends Pacific Discovery". An instructor's says they lead Pacific Discovery programs. Invite pages never mention the reward or commission.
 - **Emails:** admissions gets "Commission due" or "Referral bonus due". The agent gets "Your $880 commission is on its way; it will be paid under your agreement".
 
+## Materials (files, links and texts for referrers)
+
+Go to **Referral links → Materials** and click **Add material**. Each item is one of:
+
+- **Upload a file** (PDF, image, slides; up to 4 MB). It goes to HubSpot's **File Manager** in the folder `/referral-materials`, set as *public but not indexed*. The HubSpot private app needs the **files** scope.
+- **A link**, e.g. Canva templates, a Google Drive folder or Dropbox. Use this for anything over 4 MB, for video, or for things referrers should edit. Make sure anyone with the link can view it.
+- **Text to copy**, such as an email or a social caption. `{link}`, `{referrer}`, `{org}` and `{discount}` are filled in for each person.
+
+**Shown to** decides which referrer types see it: Student / alum, Parent, Agent, Instructor. If none are ticked, everyone sees it. Use ↑ ↓ to change the order. **Hide** keeps it on the list without showing it. **Delete** takes it off the list, but the file stays in HubSpot.
+
+Every referrer's page (`/referrals`) shows a **Materials** section: their **QR code** (PNG or SVG of their own link, for flyers and booth signs), then the files, links and texts for their type. Downloads go through `/api/referral-link/material?id=…`, which counts them; the count is the **Downloads** column.
+
 ## Tests
 
 `node test/referral-links.test.mjs` (API, needs TEST_PG_URL) and
