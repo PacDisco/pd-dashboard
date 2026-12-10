@@ -419,7 +419,7 @@ async function renderLinks({ reload = true } = {}) {
   }
   const d = L.data; const t = d.totals || {};
   const due = d.referrals.filter((r) => r.reward_status === 'due');
-  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['materials', 'Materials'], ['settings', 'Rewards & wording']];
+  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['materials', 'Materials'], ['emails', 'Emails'], ['settings', 'Rewards & wording']];
   $('#app').innerHTML = `<div class="page">
     ${d.warning ? `<div class="notice notice--warn" style="border-radius:10px;margin-bottom:14px">${esc(d.warning)}</div>` : ''}
     <div class="kpis">
@@ -439,6 +439,7 @@ async function renderLinks({ reload = true } = {}) {
   let qt; $('#lq')?.addEventListener('input', (e) => { clearTimeout(qt); qt = setTimeout(() => { L.q = e.target.value; renderLinks(); }, 400); });
   if (L.view === 'settings') return linksSettings();
   if (L.view === 'materials') return linksMaterials();
+  if (L.view === 'emails') return linksEmails();
   if (L.view === 'people') return linksPeople();
   return linksFriends(L.view === 'due' ? due : d.referrals, L.view === 'due');
 }
@@ -519,7 +520,7 @@ function linksPeople() {
         <td><span class="code">${esc(c.code)}</span> <button class="btn btn--link" data-copy>copy</button><div class="em">${c.last_login_at ? `signed in ${when(c.last_login_at)}` : 'not signed in yet'}</div></td>
         <td>${rateFor(c)}${c.notes ? `<div class="em">${esc(c.notes)}</div>` : ''}</td>
         <td class="num">${c.clicks}</td><td class="num">${c.referred}</td><td class="num">${c.enrolled}</td><td class="num">${c.paid ? usd(c.paid) : '—'}</td>
-        <td>${c.active ? '<span class="chip chip--live">On</span>' : '<span class="chip chip--draft">Off</span>'}</td>
+        <td>${c.active ? '<span class="chip chip--live">On</span>' : '<span class="chip chip--draft">Off</span>'}${c.email_opt_out ? ' <span class="chip chip--draft" title="Unsubscribed from referral emails">No emails</span>' : ''}</td>
         <td style="white-space:nowrap">${canDecide() ? `<button class="btn btn--sm" data-edit>Edit</button> <button class="btn btn--sm" data-send ${c.active ? '' : 'disabled'}>Email link</button> <button class="btn btn--sm${c.active ? ' btn--danger' : ''}" data-toggle>${c.active ? 'Turn off' : 'Turn on'}</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="panel">${S.links.q ? 'No referrers match.' : 'No links yet.'}</div>`}`;
   const showAgent = () => { $('#nc-agent').classList.toggle('hidden', $('#nc-kind').value !== 'agent'); };
@@ -742,6 +743,94 @@ function materialDialog(m) {
       d.close(); toast(m ? 'Saved.' : 'Added. Referrers see it on their page now.'); renderLinks();
     } catch (x) { err.textContent = x.message; e.target.disabled = false; e.target.textContent = m ? 'Save' : 'Add'; }
   };
+}
+
+// ── emails to referrers (written here, sent by pd-apply from the admissions mailbox) ──
+const EMAIL_PLACEHOLDERS = [['first_name', 'Their first name'], ['link', 'Their referral link'], ['page', 'One-click sign-in to their referral page (7 days)'],
+  ['org', '“ from Agency” (agents)'], ['reward', 'Their reward or commission'], ['discount', 'The friend discount']];
+let emailPoll = null;
+
+function linksEmails() {
+  const L = S.links;
+  const d = L.data;
+  L.email ||= { subject: '', body: 'Hi {first_name},\n\n\n\nYour referral link: {link}\nYour referral page (materials and who you\'ve referred): {page}\n\nThank you!\nThe Pacific Discovery team', kinds: [] };
+  const em = L.email;
+  const can = canDecide();
+  clearTimeout(emailPoll);
+  if (d.emails === null) { $('#lbody').innerHTML = '<div class="notice notice--warn" style="border-radius:10px">Run the latest MIGRATION-referral-links.sql in Neon to turn on emails.</div>'; return; }
+  const counts = {}; for (const c of d.codes) if (c.active && !c.email_opt_out) counts[c.referrer_kind || 'student'] = (counts[c.referrer_kind || 'student'] || 0) + 1;
+  const optedOut = d.codes.filter((c) => c.email_opt_out).length;
+  $('#lbody').innerHTML = `<div class="cols" style="grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr)">
+    <div class="panel"><h2 class="serif">Email referrers</h2>
+      <p class="sub">Sent from the admissions mailbox, one personal email each, with replies going to admissions@. Turned-off links${optedOut ? ` and the ${optedOut} who unsubscribed` : ' and anyone who unsubscribed'} are skipped. Every email has an unsubscribe link.</p>
+      <div class="field"><span class="lbl" style="font-weight:600;font-size:13px">Send to</span>
+        <div style="display:flex;gap:14px;flex-wrap:wrap">${KINDS.map((k) => `<label class="check" style="margin:0"><input type="checkbox" data-ekind="${k}" ${em.kinds.includes(k) ? 'checked' : ''}><span>${esc(KIND_LABELS[k])} <span class="em">(${counts[k] || 0})</span></span></label>`).join('')}</div>
+        <span class="help">Tick none to send to everyone.</span></div>
+      <div class="field"><label for="em-subject">Subject</label><input type="text" id="em-subject" value="${esc(em.subject)}" placeholder="e.g. New 2027 brochure for you, {first_name}"></div>
+      <div class="field"><label for="em-body">Email</label><textarea id="em-body" rows="14">${esc(em.body)}</textarea>
+        <span class="help">Plain text; links become clickable. Click to add: ${EMAIL_PLACEHOLDERS.map(([k, t]) => `<button type="button" class="btn btn--link" data-ph="${k}" title="${esc(t)}">{${k}}</button>`).join(' ')}</span></div>
+      <p class="help" id="em-err" style="color:var(--bad)"></p>
+      <div class="acts" style="justify-content:flex-start">${can ? `<button class="btn" type="button" id="em-preview">Preview</button><button class="btn" type="button" id="em-test">Send me a test</button><button class="btn btn--primary" type="button" id="em-send" disabled>Send…</button>` : '<span class="help">Sending needs the admin or admissions role.</span>'}</div></div>
+    <div><div class="panel"><h2 class="serif">Preview</h2><div id="em-prev"><p class="sub">Click <strong>Preview</strong> to see who it goes to and how it looks for one of them.</p></div></div></div></div>
+    <div class="panel" style="margin-top:14px"><h2 class="serif">Sent emails</h2>${d.emails.length ? `<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Sent</th><th>Subject</th><th>To</th><th class="num">Delivered</th><th>Status</th><th></th></tr></thead><tbody>
+      ${d.emails.map((e) => `<tr data-eid="${esc(e.id)}"><td>${when(e.created_at)}<div class="em">${esc(e.created_by || '')}</div></td>
+        <td><div class="nm">${esc(e.subject)}</div></td>
+        <td>${forWho(e.kinds)}</td>
+        <td class="num">${e.sent}/${e.total}${e.failed ? `<div class="em" style="color:var(--bad)">${e.failed} failed</div>` : ''}${e.skipped ? `<div class="em">${e.skipped} skipped</div>` : ''}</td>
+        <td>${e.status === 'sent' ? '<span class="chip chip--live">Sent</span>' : e.status === 'cancelled' ? '<span class="chip chip--draft">Cancelled</span>' : '<span class="chip chip--changes">Sending…</span>'}</td>
+        <td style="white-space:nowrap"><button class="btn btn--sm" data-reuse>Reuse</button>${can && e.status === 'sending' ? ' <button class="btn btn--sm btn--danger" data-cancel>Stop</button>' : ''}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="sub">Nothing sent yet.</p>'}</div>`;
+  const read = () => { em.subject = $('#em-subject').value; em.body = $('#em-body').value; em.kinds = $$('[data-ekind]:checked').map((c) => c.dataset.ekind); };
+  const err = (m) => { $('#em-err').textContent = m || ''; };
+  let previewed = null;
+  const invalidate = () => { read(); previewed = null; const b = $('#em-send'); if (b) { b.disabled = true; b.textContent = 'Send…'; } };
+  $$('#em-subject, #em-body').forEach((el) => el.addEventListener('input', invalidate));
+  $$('[data-ekind]').forEach((el) => el.addEventListener('change', invalidate));
+  $$('[data-ph]').forEach((b) => b.onclick = () => {
+    const ta = $('#em-body'); const ins = `{${b.dataset.ph}}`;
+    const [a, z] = [ta.selectionStart ?? ta.value.length, ta.selectionEnd ?? ta.value.length];
+    ta.value = ta.value.slice(0, a) + ins + ta.value.slice(z); ta.focus(); ta.selectionStart = ta.selectionEnd = a + ins.length; invalidate();
+  });
+  $('#em-preview')?.addEventListener('click', async (e) => {
+    read(); err(); e.target.disabled = true;
+    try {
+      const o = await api('POST', {}, { action: 'referral-email-preview', ...em });
+      if (o.error) { err(o.error); $('#em-prev').innerHTML = ''; return; }
+      previewed = JSON.stringify(em);
+      const by = Object.entries(o.byKind || {}).map(([k, n]) => `${n} ${esc((KIND_LABELS[k] || k).toLowerCase())}`).join(', ');
+      $('#em-prev').innerHTML = `<p class="sub"><strong>${o.count} ${o.count === 1 ? 'person' : 'people'}</strong>${by ? ` (${by})` : ''}.${o.tooMany ? ' That’s over the limit; send to fewer types.' : ''} Shown for ${esc(o.sample.name || o.sample.to)}:</p>
+        <div class="prev"><h4>Subject</h4>${esc(o.sample.subject)}</div>
+        <div class="prev" style="max-height:460px;overflow:auto;background:#fff"><iframe title="Email preview" sandbox style="width:100%;height:420px;border:0" srcdoc="${esc(o.sample.html)}"></iframe></div>`;
+      const b = $('#em-send'); b.disabled = !o.count || o.tooMany; b.textContent = `Send to ${o.count}…`; b.dataset.count = o.count;
+    } catch (x) { err(x.message); } finally { e.target.disabled = false; }
+  });
+  $('#em-test')?.addEventListener('click', async (e) => {
+    read(); err(); e.target.disabled = true;
+    try { const o = await api('POST', {}, { action: 'referral-email-test', ...em }); toast(`Test sent to ${esc(o.to)} (as ${esc(o.as)}).`, 6000); }
+    catch (x) { err(x.message); } finally { e.target.disabled = false; }
+  });
+  $('#em-send')?.addEventListener('click', async (e) => {
+    read();
+    if (previewed !== JSON.stringify(em)) { err('Preview it again: it changed.'); return; }
+    const n = e.target.dataset.count;
+    if (!(await confirmDialog(`Send to ${n} ${n === '1' ? 'person' : 'people'}?`, `“${em.subject}” goes out now, one email each, from the admissions mailbox. This can't be undone, but you can stop it part-way.`, `Send to ${n}`, false))) return;
+    e.target.disabled = true; e.target.textContent = 'Sending…';
+    try {
+      const o = await api('POST', {}, { action: 'referral-email-send', ...em });
+      toast(o.mode === 'background' ? 'Sending now. Progress shows below.' : `Sent ${o.result?.sent ?? ''}.`, 6000);
+      L.email = null; renderLinks();
+    } catch (x) { err(x.message); e.target.disabled = false; e.target.textContent = `Send to ${n}…`; }
+  });
+  $$('tr[data-eid]').forEach((tr) => {
+    const e = d.emails.find((x) => x.id === tr.dataset.eid);
+    tr.querySelector('[data-reuse]').onclick = () => { L.email = { subject: e.subject, body: e.body, kinds: [...(e.kinds || [])] }; linksEmails(); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+    tr.querySelector('[data-cancel]')?.addEventListener('click', async () => {
+      if (!(await confirmDialog('Stop sending?', 'People who already got it keep it; nobody else will.', 'Stop'))) return;
+      try { await api('POST', {}, { action: 'referral-email-cancel', id: e.id }); renderLinks(); } catch (x) { toast(esc(x.message), 7000); }
+    });
+  });
+  // Keep the progress fresh while something is sending.
+  if (d.emails.some((e) => e.status === 'sending')) emailPoll = setTimeout(() => { if (S.tab === 'links' && L.view === 'emails') renderLinks(); }, 6000);
 }
 
 boot();

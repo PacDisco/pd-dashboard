@@ -42,6 +42,23 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(200, { 'Content-Type': types[extname(p)] || 'application/octet-stream' }); res.end(readFileSync(p));
 });
 await new Promise((r) => server.listen(8896, r));
+// A stand-in for pd-apply's /api/referral-link/email-* (the dashboard only relays to it).
+const applyCalls = [];
+const fakeApply = http.createServer(async (req, res) => {
+  const chunks = []; for await (const c of req) chunks.push(c);
+  const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+  const route = new URL(req.url, 'http://x').pathname.split('/').pop();
+  applyCalls.push({ route, body, key: req.headers['x-apply-key'] });
+  const out = route === 'email-preview'
+    ? { count: 2, byKind: { agent: 2 }, sample: { to: 'heleen@agency.nl', name: 'Heleen Visser', subject: body.subject.replace('{first_name}', 'Heleen'), html: '<p>Hi Heleen,</p><p>Your link: https://apply.pacificdiscovery.org/r/heleen-4acf</p>' } }
+    : route === 'email-test' ? { ok: true, to: body.to, as: 'heleen@agency.nl' }
+    : route === 'email-send' ? { ok: true, mode: 'background', email: { id: '00000000-0000-0000-0000-000000000001' } } : { ok: true };
+  if (route === 'email-send') await pool.query(`INSERT INTO referral_emails (subject, body, kinds, status, total, sent, created_by) VALUES ($1, $2, $3, 'sending', 2, 1, 'Jake')`, [body.subject, body.body, body.kinds]);
+  res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(out));
+});
+await new Promise((r) => fakeApply.listen(8898, r));
+process.env.APPLY_SITE_URL = 'http://localhost:8898'; process.env.APPLY_SERVICE_KEY = 'svc';
+await pool.query('TRUNCATE referral_emails CASCADE').catch(() => {});
 const browser = await chromium.launch({ executablePath: process.env.PW_CHROMIUM || undefined });
 const SHOTS = process.env.SHOTS;
 let n = 0; const t = async (name, fn) => { await fn(); n++; console.log('  ✓', name); };
@@ -148,6 +165,36 @@ try {
     await page.waitForFunction(() => /Email to families/.test(document.querySelector('#lbody tr[data-id]:nth-child(2)')?.textContent || ''));
     if (SHOTS) await page.screenshot({ path: `${SHOTS}/mat-2-list.png`, fullPage: true });
   });
+  await t('emails: pick types, placeholders, preview, test, send (confirm), progress + reuse', async () => {
+    await page.click('[data-view=emails]');
+    await page.check('[data-ekind=agent]');
+    await page.fill('#em-subject', 'New materials for you, {first_name}');
+    await page.click('#em-body'); await page.keyboard.press('Control+Home');
+    await page.click('[data-ph=first_name]');
+    assert.equal(await page.isDisabled('#em-send'), true, 'send needs a preview first');
+    await page.click('#em-preview');
+    await page.waitForSelector('#em-prev iframe');
+    assert.match(await page.locator('#em-prev').textContent(), /2 people \(2 agent\)/);
+    assert.equal(await page.locator('#em-send').textContent(), 'Send to 2…');
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/em-1-compose.png`, fullPage: true });
+    await page.click('#em-test');
+    await page.waitForFunction(() => /Test sent to/.test(document.body.textContent));
+    assert.equal(applyCalls.find((c) => c.route === 'email-test').body.to, 'jake@x.org');
+    // Editing after the preview means previewing again.
+    await page.fill('#em-subject', 'Changed {first_name}');
+    assert.equal(await page.isDisabled('#em-send'), true);
+    await page.click('#em-preview'); await page.waitForFunction(() => !document.querySelector('#em-send').disabled);
+    await page.click('#em-send');
+    await page.click('dialog [data-ok]');
+    await page.waitForSelector('tr[data-eid]');
+    const sent = applyCalls.find((c) => c.route === 'email-send');
+    assert.deepEqual(sent.body.kinds, ['agent']); assert.equal(sent.body.by, 'Jake'); assert.equal(sent.key, 'svc');
+    assert.ok(sent.body.body.startsWith('{first_name}'), sent.body.body.slice(0, 30));
+    assert.match(await page.locator('tr[data-eid]').first().textContent(), /Changed \{first_name\}[\s\S]*1\/2[\s\S]*Sending/);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/em-2-history.png`, fullPage: true });
+    await page.click('tr[data-eid] [data-reuse]');
+    assert.equal(await page.inputValue('#em-subject'), 'Changed {first_name}');
+  });
   assert.deepEqual(errors, []);
-} finally { await browser.close(); server.close(); await pool.end(); }
+} finally { await browser.close(); server.close(); fakeApply.close(); await pool.end(); }
 console.log(`referral links tab: ${n} passed`);

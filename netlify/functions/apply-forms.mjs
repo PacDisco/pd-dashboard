@@ -35,6 +35,8 @@
 //   POST referral-material-upload { fileName, mime, data (base64) }  → HubSpot File Manager → { url, size, fileId }
 //   POST referral-material-delete { id }      remove from the list (the HubSpot file stays)
 //   POST referral-material-order  { ids[] }   new order
+//   POST referral-email-preview | -test | -send { subject, body, kinds[] }  emails to referrers, sent by pd-apply (admin/admissions)
+//   POST referral-email-cancel | -run { id }
 //   GET  quiz-programs                → { programs: [{ slug, name, status, url }] }  (program pages for the quiz result picker)
 //   POST jotform-add { step, field }  create the question in the Jotform form → { qid, name }
 //   GET  applications ?status=&q=&limit=
@@ -218,6 +220,11 @@ export default async (req, context, deps = {}) => {
       case "referral-material-upload": return await referralMaterialUpload(body, user);
       case "referral-material-delete": return await referralMaterialDelete(body, user);
       case "referral-material-order": return await referralMaterialOrder(body, user);
+      case "referral-email-preview": return await referralLinkService("email-preview", emailDraft(body), user);
+      case "referral-email-test": return await referralLinkService("email-test", { ...emailDraft(body), to: user.email }, user);
+      case "referral-email-send": return await referralLinkService("email-send", { ...emailDraft(body), by: user.actor || user.email }, user);
+      case "referral-email-cancel": return await referralLinkService("email-cancel", { id: body.id }, user);
+      case "referral-email-run": return await referralLinkService("email-run", { id: body.id }, user);
       case "referral-code-send": return await referralLinkService("send-link", { code: body.code }, user);
       case "referral-reward": return await referralReward(body, user);
       case "referral-links-sweep": return await referralLinkService("sweep", {}, user);
@@ -713,7 +720,7 @@ export async function referralLinks(url) {
     saved = (await db()`SELECT settings, updated_at, updated_by FROM referral_settings WHERE id = 'pd'`)[0] || null;
     codes = await db().query(
       `SELECT c.code, c.email, c.first_name, c.last_name, c.hubspot_contact_id, c.basis, c.created_by, c.active, c.clicks,
-              c.referrer_kind, c.org_name, c.commission_type, c.commission_value, c.notes,
+              c.referrer_kind, c.org_name, c.commission_type, c.commission_value, c.notes, c.email_opt_out,
               c.last_click_at, c.last_login_at, c.created_at,
               count(r.id) FILTER (WHERE r.stage IS DISTINCT FROM 'duplicate')::int AS referred,
               count(r.id) FILTER (WHERE r.stage IN ('enrolled', 'paid in full'))::int AS enrolled,
@@ -746,7 +753,7 @@ export async function referralLinks(url) {
             coalesce(sum(reward_amount) FILTER (WHERE reward_status = 'paid'), 0)::float AS paid_amount
        FROM referrals WHERE source = 'link'`))[0];
   return { settings: mergeLinkSettings(saved?.settings || {}), saved: saved?.settings || {}, updatedAt: saved?.updated_at || null, updatedBy: saved?.updated_by || null,
-    defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes, referrals, totals, applySite: applySite(), materials: await listMaterials() };
+    defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes, referrals, totals, applySite: applySite(), materials: await listMaterials(), emails: await listEmails() };
 }
 
 export async function referralLinksSettings(body, user) {
@@ -862,6 +869,15 @@ async function referralLinkService(route, payload, user) {
 export const MATERIAL_MAX_BYTES = 4 * 1024 * 1024; // Netlify function payloads cap at ~6 MB (base64 adds a third)
 export const MATERIAL_FOLDER = "/referral-materials";
 const MATERIAL_MODES = ["file", "link", "text"];
+
+const emailDraft = (b) => ({ subject: String(b.subject || ""), body: String(b.body || ""), kinds: Array.isArray(b.kinds) ? b.kinds.map(String) : [] });
+
+async function listEmails() {
+  try {
+    return await db().query(`SELECT id, subject, body, kinds, status, total, sent, failed, skipped, created_by, created_at, started_at, finished_at
+      FROM referral_emails ORDER BY created_at DESC LIMIT 30`);
+  } catch (err) { if (/referral_email/.test(err.message)) return null; throw err; }
+}
 
 async function listMaterials() {
   try {

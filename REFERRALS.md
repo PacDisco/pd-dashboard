@@ -120,6 +120,17 @@ Go to **Referral links → Materials** and click **Add material**. Each item is 
 
 Every referrer's page (`/referrals`) shows a **Materials** section: their **QR code** (PNG or SVG of their own link, for flyers and booth signs), then the files, links and texts for their type. Downloads go through `/api/referral-link/material?id=…`, which counts them; the count is the **Downloads** column.
 
+## Emails to referrers
+
+**Referral links → Emails** sends a personal email to each referrer, written in the dashboard and sent by pd-apply from the admissions mailbox. Replies go to admissions@.
+
+1. Tick the referrer types (none = everyone). The number next to each type shows who will get it.
+2. Write the subject and the email in plain text. Links become clickable. You can use these placeholders: `{first_name}`, `{link}` (their referral link), `{page}` (a one-click sign-in to their referral page, valid 7 days), `{org}` (" from Agency"), `{reward}` and `{discount}`.
+3. Click **Preview** to see how many people it goes to and how it looks for one of them. **Send me a test** sends a `[TEST]` copy to you.
+4. Click **Send to N…** and confirm. It sends in the background, one email at a time; **Sent emails** shows progress. **Stop** halts sending part-way, and **Reuse** copies an old email into the editor.
+
+Turned-off links are skipped. Every email has an unsubscribe link and a one-click `List-Unsubscribe` header. Anyone who unsubscribes shows "No emails" under Referrers & links and is left out of future sends; their referral link still works. Each email is capped at 2,000 people, because Google Workspace sends about 2,000 a day. If a send is interrupted, the hourly run in pd-apply finishes it, and no one gets it twice.
+
 ## Tests
 
 `node test/referral-links.test.mjs` (API, needs TEST_PG_URL) and

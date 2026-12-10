@@ -106,3 +106,34 @@ CREATE TABLE IF NOT EXISTS referral_materials (
   updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS referral_materials_sort_idx ON referral_materials (sort, created_at);
+
+-- ── Emails to referrers (Dec 2026): written in the dashboard, sent by pd-apply ──
+ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS email_opt_out    BOOLEAN NOT NULL DEFAULT false;  -- unsubscribed from referral emails
+ALTER TABLE referral_codes ADD COLUMN IF NOT EXISTS email_opt_out_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS referral_emails (
+  id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  subject      TEXT NOT NULL,
+  body         TEXT NOT NULL,                       -- plain text with {first_name} {link} {org} {reward} {discount} {page}
+  kinds        TEXT[] NOT NULL DEFAULT '{}',        -- referrer types; empty = everyone
+  status       TEXT NOT NULL DEFAULT 'sending',     -- 'sending' | 'sent' | 'cancelled'
+  total        INTEGER NOT NULL DEFAULT 0,
+  sent         INTEGER NOT NULL DEFAULT 0,
+  failed       INTEGER NOT NULL DEFAULT 0,
+  skipped      INTEGER NOT NULL DEFAULT 0,
+  created_by   TEXT,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  started_at   TIMESTAMPTZ,
+  finished_at  TIMESTAMPTZ
+);
+CREATE TABLE IF NOT EXISTS referral_email_recipients (
+  email_id     UUID NOT NULL REFERENCES referral_emails(id) ON DELETE CASCADE,
+  code         TEXT NOT NULL,
+  email        TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'pending',     -- 'pending' | 'sending' | 'sent' | 'failed' | 'skipped'
+  error        TEXT,
+  attempted_at TIMESTAMPTZ,
+  sent_at      TIMESTAMPTZ,
+  PRIMARY KEY (email_id, code)
+);
+CREATE INDEX IF NOT EXISTS referral_email_recipients_status_idx ON referral_email_recipients (email_id, status);
+CREATE INDEX IF NOT EXISTS referral_emails_created_idx ON referral_emails (created_at DESC);
