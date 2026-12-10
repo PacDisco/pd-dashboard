@@ -137,3 +137,14 @@ CREATE TABLE IF NOT EXISTS referral_email_recipients (
 );
 CREATE INDEX IF NOT EXISTS referral_email_recipients_status_idx ON referral_email_recipients (email_id, status);
 CREATE INDEX IF NOT EXISTS referral_emails_created_idx ON referral_emails (created_at DESC);
+
+-- ── Activity (Dec 2026): what each referrer does, for Referral links → Activity ──
+CREATE TABLE IF NOT EXISTS referral_events (
+  id          BIGSERIAL PRIMARY KEY,
+  code        TEXT NOT NULL,                        -- the referrer's link code
+  type        TEXT NOT NULL,                        -- signin | visit | share | download | qr | referred | stage | reward_due | reward_paid | email | unsubscribe | joined
+  detail      JSONB NOT NULL DEFAULT '{}'::jsonb,   -- e.g. { "channel": "whatsapp" }, { "title": "2027 brochure" }, { "friend": "Mia C.", "stage": "applied" }
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS referral_events_code_idx ON referral_events (code, created_at DESC);
+CREATE INDEX IF NOT EXISTS referral_events_created_idx ON referral_events (created_at DESC);

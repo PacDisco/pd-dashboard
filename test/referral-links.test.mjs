@@ -3,7 +3,7 @@
 // Needs TEST_PG_URL (a Postgres with MIGRATION-apply, -referral and -referral-links applied).
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { __setSql, __setHubspotFetch, referralMaterialSave, referralMaterialUpload, referralMaterialDelete, referralMaterialOrder, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralCodeEdit, referralReward } from '../netlify/functions/apply-forms.mjs';
+import { __setSql, __setHubspotFetch, referralActivity, referralMaterialSave, referralMaterialUpload, referralMaterialDelete, referralMaterialOrder, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralCodeEdit, referralReward } from '../netlify/functions/apply-forms.mjs';
 
 const url = process.env.TEST_PG_URL;
 if (!url) { console.log('referral-links: skipped (set TEST_PG_URL)'); process.exit(0); }
@@ -138,6 +138,41 @@ await t('materials: upload to HubSpot, save file/link/text, validate, order, del
   assert.deepEqual(d.materials.map((m) => m.title), ['Email', 'Brochure', 'Canva templates']);
   assert.equal((await body(await referralMaterialDelete({ id: l.material.id }, admissions))).status, 200);
   assert.equal((await referralLinks(new URL('https://x/'))).materials.length, 2);
+});
+
+await t('activity: totals, sources, shares, per-referrer counts, last active, one person\'s timeline', async () => {
+  await pool.query('TRUNCATE referral_events');
+  const codes = (await pool.query(`SELECT code, referrer_kind FROM referral_codes ORDER BY created_at`)).rows;
+  const agent = codes.find((c) => c.referrer_kind === 'agent').code;
+  const other = codes.find((c) => c.code !== agent).code;
+  await pool.query(`INSERT INTO referral_events (code, type, detail, created_at) VALUES
+    ($1, 'signin', '{}', now() - interval '2 days'),
+    ($1, 'visit', '{"from":"WhatsApp"}', now() - interval '2 days'),
+    ($1, 'visit', '{"from":"WhatsApp"}', now() - interval '1 day'),
+    ($1, 'visit', '{"from":"direct"}', now() - interval '1 day'),
+    ($1, 'share', '{"channel":"whatsapp"}', now() - interval '1 day'),
+    ($1, 'download', '{"title":"Agent flyer"}', now() - interval '1 day'),
+    ($1, 'referred', '{"friend":"Noa B.","via":"application"}', now() - interval '20 hours'),
+    ($1, 'stage', '{"friend":"Noa B.","stage":"paid in full"}', now() - interval '10 hours'),
+    ($2, 'signin', '{}', now() - interval '200 days'),
+    ($2, 'visit', '{"from":"Instagram"}', now() - interval '100 days')`, [agent, other]);
+  const d = await referralActivity(new URL('https://x/?days=30'));
+  const a = d.people.find((p) => p.code === agent);
+  assert.deepEqual([a.signins, a.visits, a.shares, a.downloads, a.referred, a.enrolled], [1, 3, 1, 1, 1, 1]);
+  assert.ok(a.last_active_ever);
+  assert.equal(d.people[0].code, agent, 'most recently active first');
+  const o = d.people.find((p) => p.code === other);
+  assert.equal(o.visits, 0, 'outside the 30 days'); assert.ok(o.last_active_ever, 'but last active ever is known (200 days ago)');
+  assert.deepEqual(d.sources, [{ source: 'WhatsApp', n: 2 }, { source: 'direct', n: 1 }]);
+  assert.deepEqual(d.shares, [{ channel: 'whatsapp', n: 1 }]);
+  assert.equal(d.totals.active, 1); assert.equal(d.totals.visits, 3);
+  assert.equal(d.events[0].type, 'stage');
+  const y = await referralActivity(new URL('https://x/?days=365'));
+  assert.equal(y.people.find((p) => p.code === other).visits, 1);
+  const agentsOnly = await referralActivity(new URL('https://x/?days=365&kind=agent'));
+  assert.ok(agentsOnly.people.every((p) => p.referrer_kind === 'agent'));
+  const one = await referralActivity(new URL(`https://x/?days=365&code=${agent}`));
+  assert.equal(one.people.length, 1); assert.equal(one.events.length, 8);
 });
 
 await pool.end();

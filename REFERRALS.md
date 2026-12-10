@@ -131,6 +131,18 @@ Every referrer's page (`/referrals`) shows a **Materials** section: their **QR c
 
 Turned-off links are skipped. Every email has an unsubscribe link and a one-click `List-Unsubscribe` header. Anyone who unsubscribes shows "No emails" under Referrers & links and is left out of future sends; their referral link still works. Each email is capped at 2,000 people, because Google Workspace sends about 2,000 a day. If a send is interrupted, the hourly run in pd-apply finishes it, and no one gets it twice.
 
+## Activity
+
+**Referral links → Activity** shows what referrers have been doing over 7 days, 30 days, 90 days or 12 months. You can filter it by referrer type.
+
+- **Totals:** active referrers (anyone who signed in, shared or downloaded something), link visits, shares, downloads, people referred, enrolled, and how many have **never signed in**.
+- **Where visits come from:** the site the link was clicked on, such as WhatsApp, Instagram, Facebook, email or Google. Many messaging apps hide this, so those visits show as direct.
+- **How they share:** which buttons they use on their page (copy link, WhatsApp, text, email, the phone's share menu, ready-made texts).
+- **Referrers:** each person's last active date and their counts for the period. You can sort by last active, most referrals or most visits, or show **Quiet 60+ days**. Click a row, or **Activity** under Referrers & links, to see that person's full history.
+- **Latest activity:** a feed of everything, e.g. "Sam's link was opened from WhatsApp", "Heleen downloaded 'Agent flyer'", "Sam's referral Mia C. paid in full", "Ana was emailed '…'".
+
+pd-apply writes these to `referral_events`: joined, signin, visit (with source), share, download, qr, referred, stage, reward_due, email and unsubscribe. The dashboard writes reward_paid when you mark a reward paid. Activity starts from the day this is deployed; there's no history from before.
+
 ## Tests
 
 `node test/referral-links.test.mjs` (API, needs TEST_PG_URL) and

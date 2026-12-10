@@ -419,7 +419,7 @@ async function renderLinks({ reload = true } = {}) {
   }
   const d = L.data; const t = d.totals || {};
   const due = d.referrals.filter((r) => r.reward_status === 'due');
-  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['materials', 'Materials'], ['emails', 'Emails'], ['settings', 'Rewards & wording']];
+  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['activity', 'Activity'], ['materials', 'Materials'], ['emails', 'Emails'], ['settings', 'Rewards & wording']];
   $('#app').innerHTML = `<div class="page">
     ${d.warning ? `<div class="notice notice--warn" style="border-radius:10px;margin-bottom:14px">${esc(d.warning)}</div>` : ''}
     <div class="kpis">
@@ -440,6 +440,7 @@ async function renderLinks({ reload = true } = {}) {
   if (L.view === 'settings') return linksSettings();
   if (L.view === 'materials') return linksMaterials();
   if (L.view === 'emails') return linksEmails();
+  if (L.view === 'activity') return linksActivity();
   if (L.view === 'people') return linksPeople();
   return linksFriends(L.view === 'due' ? due : d.referrals, L.view === 'due');
 }
@@ -521,7 +522,7 @@ function linksPeople() {
         <td>${rateFor(c)}${c.notes ? `<div class="em">${esc(c.notes)}</div>` : ''}</td>
         <td class="num">${c.clicks}</td><td class="num">${c.referred}</td><td class="num">${c.enrolled}</td><td class="num">${c.paid ? usd(c.paid) : '—'}</td>
         <td>${c.active ? '<span class="chip chip--live">On</span>' : '<span class="chip chip--draft">Off</span>'}${c.email_opt_out ? ' <span class="chip chip--draft" title="Unsubscribed from referral emails">No emails</span>' : ''}</td>
-        <td style="white-space:nowrap">${canDecide() ? `<button class="btn btn--sm" data-edit>Edit</button> <button class="btn btn--sm" data-send ${c.active ? '' : 'disabled'}>Email link</button> <button class="btn btn--sm${c.active ? ' btn--danger' : ''}" data-toggle>${c.active ? 'Turn off' : 'Turn on'}</button>` : ''}</td></tr>`).join('')}
+        <td style="white-space:nowrap"><button class="btn btn--sm" data-activity>Activity</button> ${canDecide() ? `<button class="btn btn--sm" data-edit>Edit</button> <button class="btn btn--sm" data-send ${c.active ? '' : 'disabled'}>Email link</button> <button class="btn btn--sm${c.active ? ' btn--danger' : ''}" data-toggle>${c.active ? 'Turn off' : 'Turn on'}</button>` : ''}</td></tr>`).join('')}
       </tbody></table></div>` : `<div class="panel">${S.links.q ? 'No referrers match.' : 'No links yet.'}</div>`}`;
   const showAgent = () => { $('#nc-agent').classList.toggle('hidden', $('#nc-kind').value !== 'agent'); };
   $('#nc-kind').onchange = showAgent; showAgent();
@@ -543,6 +544,7 @@ function linksPeople() {
     const c = codes.find((x) => x.code === tr.dataset.code);
     tr.querySelector('[data-copy]').onclick = async () => { try { await navigator.clipboard.writeText(linkUrl(c.code)); toast('Link copied.'); } catch { toast(esc(linkUrl(c.code)), 8000); } };
     tr.querySelector('[data-edit]')?.addEventListener('click', () => editReferrer(c));
+    tr.querySelector('[data-activity]')?.addEventListener('click', () => referrerTimeline(c.code, full(c.first_name, c.last_name)));
     tr.querySelector('[data-send]')?.addEventListener('click', async (e) => {
       e.target.disabled = true;
       try { const o = await api('POST', {}, { action: 'referral-code-send', code: c.code }); toast(`Sent to ${esc(o.to || c.email)}.`); }
@@ -831,6 +833,115 @@ function linksEmails() {
   });
   // Keep the progress fresh while something is sending.
   if (d.emails.some((e) => e.status === 'sending')) emailPoll = setTimeout(() => { if (S.tab === 'links' && L.view === 'emails') renderLinks(); }, 6000);
+}
+
+// ── activity: what referrers have been doing ─────────────────────────────────
+const SHARE_LABEL = { copy_link: 'copied their link', copy_message: 'copied the share message', whatsapp: 'shared on WhatsApp', sms: 'shared by text message',
+  email: 'shared by email', native: 'shared from their phone', copy_text: 'copied a ready-made text' };
+const STAGE_TEXT = { applied: 'started an application', 'application complete': 'finished their application', enrolled: 'enrolled (deposit paid)',
+  'paid in full': 'paid in full', withdrawn: 'withdrew', lead: 'is interested', duplicate: 'was already referred by someone else' };
+const QUIET_DAYS = 60;
+
+/** One event as a sentence (the referrer's name goes in front). */
+function eventText(e) {
+  const d = e.detail || {};
+  switch (e.type) {
+    case 'joined': return d.by && d.by !== 'self' ? `got a link (added by ${esc(d.by)})` : 'got their link';
+    case 'signin': return 'signed in to their referral page';
+    case 'visit': return `’s link was opened${d.from && d.from !== 'direct' ? ` from <strong>${esc(d.from)}</strong>` : ''}`;
+    case 'share': return esc(SHARE_LABEL[d.channel] || 'shared their link');
+    case 'download': return `${d.mode === 'link' ? 'opened' : 'downloaded'} “${esc(d.title || 'a material')}”`;
+    case 'qr': return `downloaded their QR code (${esc(String(d.format || 'png').toUpperCase())})`;
+    case 'referred': return `referred <strong>${esc(d.friend || 'someone')}</strong>${d.via === 'application' ? ', who started an application' : d.via === 'quiz' ? ', who took the quiz' : ''}`;
+    case 'stage': return `’s referral <strong>${esc(d.friend || '')}</strong> ${esc(STAGE_TEXT[d.stage] || d.stage)}`;
+    case 'reward_due': return `’s ${usd(d.amount || 0)} reward is due (${esc(d.friend || '')})`;
+    case 'reward_paid': return `was paid ${usd(d.amount || 0)}${d.by ? ` <span class="em">by ${esc(d.by)}</span>` : ''}`;
+    case 'email': return `was emailed “${esc(d.subject || '')}”`;
+    case 'unsubscribe': return 'unsubscribed from referral emails';
+    default: return esc(e.type);
+  }
+}
+const EVENT_ICON = { joined: '✦', signin: '→', visit: '◉', share: '↗', download: '↓', qr: '▦', referred: '★', stage: '▲', reward_due: '$', reward_paid: '✓', email: '✉', unsubscribe: '×' };
+const ago = (d) => {
+  if (!d) return 'never';
+  const s = (Date.now() - new Date(d).getTime()) / 1000;
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} h ago`;
+  if (s < 86400 * 45) return `${Math.round(s / 86400)} d ago`;
+  return when(d);
+};
+const feedLine = (e, withName = true) => {
+  const name = withName ? `<strong>${esc(full(e.first_name, e.last_name) || e.code)}</strong>` : '';
+  const txt = eventText(e);
+  const glue = txt.startsWith('’') ? '' : ' ';
+  return `<li class="feed-i"><span class="feed-ic" aria-hidden="true">${EVENT_ICON[e.type] || '·'}</span><div>${withName ? name + glue : (txt.startsWith('’') ? 'Their' : '')}${withName ? txt : txt.replace(/^’s /, ' ')}${withName && e.referrer_kind && e.referrer_kind !== 'student' ? ` ${kindChip(e.referrer_kind)}` : ''}<div class="em">${ago(e.created_at)} · ${when(e.created_at)}</div></div></li>`;
+};
+
+async function linksActivity() {
+  const L = S.links;
+  L.act ||= { days: 30, kind: '', sort: 'active' };
+  const A = L.act;
+  $('#lbody').innerHTML = '<div class="loading">Loading activity…</div>';
+  let d;
+  try { d = await api('GET', { action: 'referral-activity', days: A.days, kind: A.kind }); }
+  catch (err) { $('#lbody').innerHTML = `<div class="notice notice--bad">${esc(err.message)}</div>`; return; }
+  if (d.warning) { $('#lbody').innerHTML = `<div class="notice notice--warn" style="border-radius:10px">${esc(d.warning)}</div>`; return; }
+  const t = d.totals;
+  const now = Date.now();
+  const quiet = (p) => p.active && (!p.last_active_ever || now - new Date(p.last_active_ever).getTime() > QUIET_DAYS * 864e5);
+  const people = [...d.people].filter((p) => A.sort !== 'quiet' || quiet(p)).sort((a, b) => {
+    if (A.sort === 'referred') return b.referred - a.referred || b.visits - a.visits;
+    if (A.sort === 'visits') return b.visits - a.visits;
+    return (new Date(b.last_active_ever || 0)) - (new Date(a.last_active_ever || 0));
+  });
+  const sum = (arr) => arr.reduce((a, x) => a + x.n, 0);
+  const bars = (arr, label) => { const max = Math.max(1, ...arr.map((x) => x.n)); return arr.length ? arr.map((x) => `<div class="bar-r"><span>${esc(label(x))}</span><div class="meter"><i style="width:${Math.round((x.n / max) * 100)}%"></i></div><b>${x.n}</b></div>`).join('') : '<p class="em">None yet.</p>'; };
+  $('#lbody').innerHTML = `
+    <div class="filters" style="margin-top:-4px">
+      ${[[7, '7 days'], [30, '30 days'], [90, '90 days'], [365, '12 months']].map(([n, l]) => `<button class="chipbtn" data-days="${n}" aria-pressed="${A.days === n}">${l}</button>`).join('')}
+      <select id="act-kind" class="inp" style="max-width:200px;margin-left:auto"><option value="">All referrer types</option>${KINDS.map((k) => `<option value="${k}" ${A.kind === k ? 'selected' : ''}>${esc(KIND_LABELS[k])}</option>`).join('')}</select></div>
+    <div class="kpis">
+      <div class="kpi"><b>${t.active}</b><span>active referrers (of ${t.people})</span></div>
+      <div class="kpi"><b>${t.visits}</b><span>link visits</span></div>
+      <div class="kpi"><b>${t.shares}</b><span>shares</span></div>
+      <div class="kpi"><b>${t.downloads}</b><span>downloads</span></div>
+      <div class="kpi"><b>${t.referred}</b><span>people referred</span></div>
+      <div class="kpi"><b>${t.enrolled}</b><span>enrolled</span></div>
+      <div class="kpi${t.neverSignedIn ? ' kpi--due' : ''}"><b>${t.neverSignedIn}</b><span>never signed in</span></div>
+    </div>
+    <div class="cols" style="grid-template-columns:minmax(0,1fr) minmax(0,1fr)">
+      <div class="panel"><h2 class="serif">Where visits come from</h2>${bars(d.sources, (x) => x.source === 'direct' ? 'Direct / unknown' : x.source)}${sum(d.sources) ? '<p class="help">From the site the link was clicked on. Most messaging apps hide it, so they show as direct.</p>' : ''}</div>
+      <div class="panel"><h2 class="serif">How they share</h2>${bars(d.shares, (x) => (SHARE_LABEL[x.channel] || x.channel).replace(/^(shared |copied )/, (m) => m[0].toUpperCase() + m.slice(1)))}</div>
+    </div>
+    <div class="cols" style="grid-template-columns:minmax(0,1.25fr) minmax(0,.75fr);margin-top:14px">
+      <div class="panel"><h2 class="serif">Referrers</h2>
+        <div class="filters" style="margin:0 0 8px">${[['active', 'Last active'], ['referred', 'Most referrals'], ['visits', 'Most visits'], ['quiet', `Quiet ${QUIET_DAYS}+ days`]].map(([k, l]) => `<button class="chipbtn" data-sort="${k}" aria-pressed="${A.sort === k}">${l}</button>`).join('')}</div>
+        ${people.length ? `<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Referrer</th><th>Last active</th><th class="num" title="Sign-ins">In</th><th class="num">Visits</th><th class="num">Shares</th><th class="num" title="Downloads incl. QR">Dl</th><th class="num">Referred</th><th class="num">Enrolled</th></tr></thead><tbody>
+          ${people.map((p) => `<tr data-code="${esc(p.code)}" style="cursor:pointer" title="See their activity">
+            <td><div class="nm">${esc(full(p.first_name, p.last_name) || p.email)} ${kindChip(p.referrer_kind)}</div><div class="em">${esc(p.org_name || p.email)}</div></td>
+            <td>${p.last_active_ever ? ago(p.last_active_ever) : `<span class="em">${p.last_login_at ? 'never' : 'never signed in'}</span>`}${quiet(p) && p.last_active_ever ? ' <span class="chip chip--draft">quiet</span>' : ''}${!p.active ? ' <span class="chip chip--draft">off</span>' : ''}</td>
+            <td class="num">${p.signins}</td><td class="num">${p.visits}</td><td class="num">${p.shares}</td><td class="num">${p.downloads}</td><td class="num">${p.referred}</td><td class="num">${p.enrolled}</td></tr>`).join('')}
+          </tbody></table></div><p class="help">Counts are for the last ${A.days} days. “Last active” is the last time they signed in, shared or downloaded something. Click a row for their full history.</p>` : '<p class="em">No referrers match.</p>'}</div>
+      <div class="panel"><h2 class="serif">Latest activity</h2>${d.events.length ? `<ul class="feed">${d.events.slice(0, 80).map((e) => feedLine(e)).join('')}</ul>` : '<p class="em">Nothing in this period.</p>'}</div>
+    </div>`;
+  $$('[data-days]').forEach((b) => b.onclick = () => { A.days = Number(b.dataset.days); linksActivity(); });
+  $$('[data-sort]').forEach((b) => b.onclick = () => { A.sort = b.dataset.sort; linksActivity(); });
+  $('#act-kind').onchange = (e) => { A.kind = e.target.value; linksActivity(); };
+  $$('#lbody tr[data-code]').forEach((tr) => tr.onclick = () => { const p = d.people.find((x) => x.code === tr.dataset.code); referrerTimeline(p.code, full(p.first_name, p.last_name) || p.email); });
+}
+
+async function referrerTimeline(code, name) {
+  const dlg = openDialog(`<div class="dlg-head"><h2 class="serif">${esc(name)}</h2><p class="sub" style="margin:4px 0 0"><span class="code">${esc(code)}</span> · last 12 months</p></div><div class="dlg-body"><div class="loading">Loading…</div></div>`);
+  try {
+    const d = await api('GET', { action: 'referral-activity', days: 365, code });
+    const p = d.people[0] || {};
+    dlg.querySelector('.dlg-body').innerHTML = `
+      <div class="kpis" style="grid-template-columns:repeat(4,1fr)"><div class="kpi"><b>${p.visits || 0}</b><span>visits</span></div><div class="kpi"><b>${p.shares || 0}</b><span>shares</span></div>
+        <div class="kpi"><b>${p.referred || 0}</b><span>referred</span></div><div class="kpi"><b>${p.enrolled || 0}</b><span>enrolled</span></div></div>
+      ${d.events.length ? `<ul class="feed" style="max-height:420px;overflow:auto">${d.events.map((e) => feedLine(e)).join('')}</ul>` : '<p class="em">No activity yet.</p>'}
+      <div class="acts"><button class="btn" data-x>Close</button></div>`;
+    dlg.querySelector('[data-x]').onclick = () => dlg.close();
+  } catch (err) { dlg.querySelector('.dlg-body').innerHTML = `<p class="notice notice--bad">${esc(err.message)}</p>`; }
 }
 
 boot();

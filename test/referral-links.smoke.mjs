@@ -195,6 +195,38 @@ try {
     await page.click('tr[data-eid] [data-reuse]');
     assert.equal(await page.inputValue('#em-subject'), 'Changed {first_name}');
   });
+  await t('activity: totals, sources, referrers sorted by last active, feed, timeline', async () => {
+    await pool.query('TRUNCATE referral_events');
+    await pool.query(`INSERT INTO referral_events (code, type, detail, created_at) VALUES
+      ('sam-k7q2', 'signin', '{}', now() - interval '3 days'),
+      ('sam-k7q2', 'share', '{"channel":"whatsapp"}', now() - interval '3 days'),
+      ('sam-k7q2', 'visit', '{"from":"WhatsApp"}', now() - interval '2 days'),
+      ('sam-k7q2', 'visit', '{"from":"Instagram"}', now() - interval '2 days'),
+      ('sam-k7q2', 'referred', '{"friend":"Leo P.","via":"application"}', now() - interval '1 day'),
+      ('sam-k7q2', 'download', '{"title":"Agent flyer"}', now() - interval '5 hours'),
+      ('ana-p3x9', 'email', '{"subject":"New 2027 brochure"}', now() - interval '4 hours'),
+      ('sam-k7q2', 'stage', '{"friend":"Mia C.","stage":"paid in full"}', now() - interval '2 hours'),
+      ('sam-k7q2', 'reward_due', '{"friend":"Mia C.","amount":500}', now() - interval '2 hours')`);
+    await page.click('[data-view=activity]');
+    await page.waitForSelector('#lbody .feed');
+    assert.match(await page.locator('#lbody .kpis').textContent(), /1active referrers/);
+    const feed = await page.locator('#lbody .feed').textContent();
+    assert.match(feed, /Sam Rivera’s \$500 reward is due \(Mia C\.\)/);
+    assert.match(feed, /Sam Rivera’s link was opened from WhatsApp/);
+    assert.match(feed, /Sam Rivera shared on WhatsApp/);
+    assert.match(feed, /Ana Ruiz was emailed “New 2027 brochure”/);
+    const first = await page.locator('#lbody tr[data-code]').first().getAttribute('data-code');
+    assert.equal(first, 'sam-k7q2');
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/act-1.png`, fullPage: true });
+    await page.click('#lbody tr[data-code=sam-k7q2]');
+    await page.waitForSelector('dialog .feed');
+    assert.equal(await page.locator('dialog .feed-i').count(), 8);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/act-2-timeline.png` });
+    await page.click('dialog [data-x]');
+    await page.click('[data-sort=quiet]');
+    await page.waitForSelector('#lbody .feed');
+    assert.equal(await page.locator('#lbody tr[data-code=sam-k7q2]').count(), 0, 'Sam is not quiet');
+  });
   assert.deepEqual(errors, []);
 } finally { await browser.close(); server.close(); fakeApply.close(); await pool.end(); }
 console.log(`referral links tab: ${n} passed`);

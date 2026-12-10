@@ -23,6 +23,7 @@
 //   POST referral-resync { id }        re-run the HubSpot sync via pd-apply
 //   POST referral-hubspot-setup        create the pd_referral* properties + "Referred by" association
 //   GET  referral-links                → { settings, defaults, codes, referrals, totals }  (personal referral links)
+//   GET  referral-activity ?days=30&kind=&code=  → { totals, sources, people, events }  what referrers have been doing
 //   POST referral-links-settings { settings }          reward amounts + wording (publish role)
 //   POST referral-code-create { email, first, last, kind, org, commissionType, commissionValue, notes, send }  give someone a link by hand
 //   POST referral-code-update { code, active }         turn a link off / on (admin/admissions)
@@ -193,6 +194,7 @@ export default async (req, context, deps = {}) => {
       if (action === "quiz-programs") return json(await listQuizPrograms());
       if (action === "referrals") return json(await listReferrals(url));
       if (action === "referral-links") return json(await referralLinks(url));
+      if (action === "referral-activity") return json(await referralActivity(url));
       if (action === "email-metrics") return await applyGet("email-metrics", { since: url.searchParams.get("since") || "", until: url.searchParams.get("until") || "" });
       if (action === "email-history") return await applyGet("email-history", { id: url.searchParams.get("id") || "" });
       if (action === "terms") return json(await termsGet());
@@ -849,6 +851,9 @@ export async function referralReward(body, user) {
       WHERE id = $1 AND source = 'link' RETURNING id, reward_status, reward_amount, reward_paid_at, reward_paid_by, reward_note`,
     [body.id, status, by, note, amount]);
   if (!rows[0]) return json({ error: "Referral not found." }, 404);
+  if (status === "paid") {
+    await db().query(`INSERT INTO referral_events (code, type, detail) SELECT ref_code, 'reward_paid', jsonb_build_object('amount', reward_amount, 'by', $2::text) FROM referrals WHERE id = $1`, [body.id, by]).catch(() => {});
+  }
   return json({ ok: true, referral: rows[0] });
 }
 
@@ -869,6 +874,57 @@ async function referralLinkService(route, payload, user) {
 export const MATERIAL_MAX_BYTES = 4 * 1024 * 1024; // Netlify function payloads cap at ~6 MB (base64 adds a third)
 export const MATERIAL_FOLDER = "/referral-materials";
 const MATERIAL_MODES = ["file", "link", "text"];
+
+// ── activity: what referrers have been doing (referral_events, written by pd-apply) ──
+export const SELF_EVENTS = ["signin", "share", "download", "qr"]; // things the referrer did themselves
+
+export async function referralActivity(url) {
+  const days = Math.min(730, Math.max(1, parseInt(url?.searchParams?.get("days") || "30", 10) || 30));
+  const kind = String(url?.searchParams?.get("kind") || "");
+  const kindF = KINDS_OK.includes(kind) ? kind : null;
+  const code = cleanCode(url?.searchParams?.get("code") || "") || null;
+  try {
+    const params = [days, kindF, code];
+    const where = `e.created_at > now() - ($1 || ' days')::interval AND ($2::text IS NULL OR c.referrer_kind = $2) AND ($3::text IS NULL OR e.code = $3)`;
+    const events = await db().query(
+      `SELECT e.id, e.code, e.type, e.detail, e.created_at, c.first_name, c.last_name, c.referrer_kind, c.org_name, c.email
+         FROM referral_events e LEFT JOIN referral_codes c ON c.code = e.code WHERE ${where} ORDER BY e.created_at DESC, e.id DESC LIMIT ${code ? 500 : 300}`, params);
+    const people = await db().query(
+      `SELECT c.code, c.first_name, c.last_name, c.email, c.referrer_kind, c.org_name, c.active, c.email_opt_out, c.created_at, c.last_login_at,
+              max(e.created_at) FILTER (WHERE e.type = ANY($4::text[])) AS last_active,
+              count(*) FILTER (WHERE e.type = 'signin')::int AS signins,
+              count(*) FILTER (WHERE e.type = 'visit')::int AS visits,
+              count(*) FILTER (WHERE e.type = 'share')::int AS shares,
+              count(*) FILTER (WHERE e.type IN ('download', 'qr'))::int AS downloads,
+              count(*) FILTER (WHERE e.type = 'referred')::int AS referred,
+              count(*) FILTER (WHERE e.type = 'stage' AND e.detail->>'stage' IN ('enrolled', 'paid in full'))::int AS enrolled,
+              count(*) FILTER (WHERE e.type = 'email')::int AS emails,
+              (SELECT max(created_at) FROM referral_events x WHERE x.code = c.code AND x.type = ANY($4::text[])) AS last_active_ever
+         FROM referral_codes c
+         LEFT JOIN referral_events e ON e.code = c.code AND e.created_at > now() - ($1 || ' days')::interval
+        WHERE ($2::text IS NULL OR c.referrer_kind = $2) AND ($3::text IS NULL OR c.code = $3)
+        GROUP BY c.code ORDER BY last_active_ever DESC NULLS LAST, c.created_at DESC LIMIT 1000`, [...params, SELF_EVENTS]);
+    const sources = await db().query(
+      `SELECT coalesce(e.detail->>'from', 'direct') AS source, count(*)::int AS n FROM referral_events e LEFT JOIN referral_codes c ON c.code = e.code
+        WHERE ${where} AND e.type = 'visit' GROUP BY 1 ORDER BY 2 DESC LIMIT 12`, params);
+    const shares = await db().query(
+      `SELECT e.detail->>'channel' AS channel, count(*)::int AS n FROM referral_events e LEFT JOIN referral_codes c ON c.code = e.code
+        WHERE ${where} AND e.type = 'share' GROUP BY 1 ORDER BY 2 DESC`, params);
+    const totals = {
+      active: people.filter((p) => p.last_active && Date.now() - new Date(p.last_active).getTime() < days * 864e5).length,
+      people: people.filter((p) => p.active).length,
+      visits: people.reduce((a, p) => a + p.visits, 0), shares: people.reduce((a, p) => a + p.shares, 0),
+      downloads: people.reduce((a, p) => a + p.downloads, 0), referred: people.reduce((a, p) => a + p.referred, 0),
+      enrolled: people.reduce((a, p) => a + p.enrolled, 0),
+      neverSignedIn: people.filter((p) => p.active && !p.last_login_at).length,
+    };
+    return { days, kind: kindF, code, totals, sources, shares, people, events };
+  } catch (err) {
+    if (/referral_events|referral_codes|column .* does not exist/.test(err.message)) return { warning: "Run the latest MIGRATION-referral-links.sql in Neon to turn on activity.", days, totals: {}, sources: [], shares: [], people: [], events: [] };
+    throw err;
+  }
+}
+const KINDS_OK = ["student", "parent", "agent", "instructor"];
 
 const emailDraft = (b) => ({ subject: String(b.subject || ""), body: String(b.body || ""), kinds: Array.isArray(b.kinds) ? b.kinds.map(String) : [] });
 
