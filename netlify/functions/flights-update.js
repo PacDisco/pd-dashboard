@@ -1,6 +1,7 @@
 // Netlify serverless function — Flights Dashboard cell editor
 // Endpoint: POST /api/flights-update
 // Body: { dealId: string, field: string, value: string | null }
+//    or { dealIds: string[], field, value }  → same value on every deal (a whole program)
 // Only the 7 whitelisted flight properties are writable. Caller must be signed
 // in with access to the Flights dashboard (_shared/flights-access.mjs). Datetime fields
 // accept either ISO 8601 strings (from datetime-local inputs) or epoch ms;
@@ -20,7 +21,13 @@ const ALLOWED_FIELDS = {
   internal_flight_departure_time: { type: 'datetime' },
   departure_flight_number:        { type: 'text' },
   departure_time:                 { type: 'datetime' },
+  // Program arrival details (set per program from the Flights page, or per
+  // student). Plain text; shown to the student in the portal.
+  program_arrival_window:         { type: 'text', max: 200 },
+  program_arrival_airport:        { type: 'text', max: 120 },
+  program_departure_airport:      { type: 'text', max: 120 },
 };
+const MAX_BULK = 300;
 
 function json(status, body) {
   return new Response(JSON.stringify(body), {
@@ -51,7 +58,27 @@ function coerceValue(field, raw) {
     return d.toISOString();
   }
 
-  return String(raw);
+  const text = String(raw).trim();
+  if (cfg.max && text.length > cfg.max) throw new Error(`${field} is too long (max ${cfg.max} characters)`);
+  return text;
+}
+
+// Several deals at once (a whole program): HubSpot batch update, 100 per call.
+async function batchUpdate(token, dealIds, field, value) {
+  for (let i = 0; i < dealIds.length; i += 100) {
+    const part = dealIds.slice(i, i + 100);
+    const resp = await fetch(`${HUBSPOT_API}/crm/v3/objects/deals/batch/update`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ inputs: part.map((id) => ({ id, properties: { [field]: value } })) })
+    });
+    if (!resp.ok) {
+      const errBody = await resp.text();
+      console.error(`HubSpot batch update ${field} failed: ${resp.status} ${errBody}`);
+      return json(resp.status, { error: `HubSpot error (${resp.status})`, detail: errBody, updatedBefore: i });
+    }
+  }
+  return json(200, { ok: true, field, value, count: dealIds.length });
 }
 
 export default async (req) => {
@@ -80,7 +107,12 @@ export default async (req) => {
   catch { return json(400, { error: 'Invalid JSON body' }); }
 
   const { dealId, field } = body;
-  if (!dealId || typeof dealId !== 'string') return json(400, { error: 'dealId required' });
+  const dealIds = Array.isArray(body.dealIds) ? [...new Set(body.dealIds.map(String))] : null;
+  if (dealIds) {
+    if (!dealIds.length || dealIds.length > MAX_BULK || !dealIds.every((id) => /^\d+$/.test(id))) {
+      return json(400, { error: `dealIds must be 1–${MAX_BULK} deal ids` });
+    }
+  } else if (!dealId || typeof dealId !== 'string') return json(400, { error: 'dealId required' });
   if (!field || !ALLOWED_FIELDS[field]) {
     return json(400, { error: `Field "${field}" is not editable from the Flights dashboard` });
   }
@@ -88,6 +120,11 @@ export default async (req) => {
   let value;
   try { value = coerceValue(field, body.value); }
   catch (err) { return json(400, { error: err.message }); }
+
+  if (dealIds) {
+    try { return await batchUpdate(token, dealIds, field, value); }
+    catch (err) { console.error(`flights-update batch error: ${err.message}`); return json(500, { error: err.message }); }
+  }
 
   try {
     const resp = await fetch(

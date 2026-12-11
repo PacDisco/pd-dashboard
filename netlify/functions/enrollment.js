@@ -42,6 +42,7 @@ const FLIGHTS_DEAL_FIELDS = [
   'id', 'studentName', 'pdProgram', 'pipeline', 'season', 'travelYear', 'stage', 'excludeFromCount',
   'dropped', 'hubspotUrl', 'insurancePolicy', 'arrivalFlightNumber', 'arrivalFlightTime',
   'internalFlightNumber', 'internalFlightDepartureTime', 'departureFlightNumber', 'departureTime',
+  'programArrivalWindow', 'programArrivalAirport', 'programDepartureAirport',
   'contactEmails'
 ];
 const FLIGHTS_TOP_FIELDS = ['updatedAt', 'totalStudents', 'droppedStudents', 'dropsAvailable', 'currentTabs', 'pastTabs', 'propertyOptions'];
@@ -387,6 +388,9 @@ async function fetchAllDeals(token) {
     'arrival_flight_number', 'arrival_flight_time',
     'internal_flight_number', 'internal_flight_departure_time',
     'departure_flight_number', 'departure_time',
+    // Program arrival details, set by the team on the Flights dashboard
+    // (per program, overridable per student) and shown in the student portal.
+    'program_arrival_window', 'program_arrival_airport', 'program_departure_airport',
     // Merch: last-resort shirt size source. Set on almost no deals today, but
     // it is the property a human would edit in HubSpot, so honour it.
     'pd_t_shirt_size'
@@ -891,6 +895,9 @@ function processDeals(rawDeals, dealToContacts, excludedStageIds, liveStageLabel
       internalFlightDepartureTime: props.internal_flight_departure_time || '',
       departureFlightNumber: props.departure_flight_number || '',
       departureTime: props.departure_time || '',
+      programArrivalWindow: props.program_arrival_window || '',
+      programArrivalAirport: props.program_arrival_airport || '',
+      programDepartureAirport: props.program_departure_airport || '',
       // Merch: T-shirt size from the application (see resolveShirt) plus the
       // shipping address the Order T-Shirt popup pre-fills from.
       shirtSize: merch.shirtSize,

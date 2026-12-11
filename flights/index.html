@@ -112,26 +112,6 @@
       <p class="text-sm text-gray-500 mt-1"><span id="subtitle"></span></p>
     </div>
 
-    <!-- Overall Stats (non-revenue) -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-      <div class="bg-gradient-to-br from-blue-500 to-blue-600 rounded-xl shadow-sm p-4 text-white">
-        <div class="text-sm opacity-80">All Students</div>
-        <div id="stat-students" class="text-3xl font-bold">-</div>
-      </div>
-      <div class="bg-gradient-to-br from-emerald-500 to-emerald-600 rounded-xl shadow-sm p-4 text-white">
-        <div class="text-sm opacity-80">Confirmed (Closed Won)</div>
-        <div id="stat-confirmed" class="text-3xl font-bold">-</div>
-      </div>
-      <div class="bg-gradient-to-br from-sky-500 to-sky-600 rounded-xl shadow-sm p-4 text-white">
-        <div class="text-sm opacity-80">Deposit Paid</div>
-        <div id="stat-deposit" class="text-3xl font-bold">-</div>
-      </div>
-      <div class="bg-gradient-to-br from-amber-500 to-amber-600 rounded-xl shadow-sm p-4 text-white">
-        <div class="text-sm opacity-80">In Application</div>
-        <div id="stat-app" class="text-3xl font-bold">-</div>
-      </div>
-    </div>
-
     <!-- Season Tabs -->
     <div id="season-tabs" class="flex flex-wrap gap-2 mb-6 bg-white rounded-xl shadow-sm border border-gray-200 p-3"></div>
 
@@ -179,98 +159,11 @@ function summaryFor(deals) {
 // ═══════════════════════════════════════════
 // RENDER FUNCTIONS
 // ═══════════════════════════════════════════
-function renderSummaryCards(summary) {
-  return '<div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">' +
-    '<div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4"><div class="text-sm text-gray-500">Total Students</div><div class="text-2xl font-bold text-gray-900">' + summary.count + '</div></div>' +
-    '<div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4"><div class="text-sm text-gray-500">Confirmed</div><div class="text-2xl font-bold text-green-700">' + summary.confirmed + '</div></div>' +
-    '<div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4"><div class="text-sm text-gray-500">Deposit Paid</div><div class="text-2xl font-bold text-blue-700">' + summary.deposit + '</div></div>' +
-    '<div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4"><div class="text-sm text-gray-500">In Application</div><div class="text-2xl font-bold text-amber-700">' + summary.app + '</div></div>' +
-  '</div>';
-}
-
 // HTML-escape any string headed for innerHTML.
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
     return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
   });
-}
-
-// Convert a HubSpot ISO 8601 datetime string to the format datetime-local
-// inputs expect ("YYYY-MM-DDTHH:MM"). Returns '' if unparseable / empty.
-function isoToLocalInput(iso) {
-  if (!iso) return '';
-  var d = new Date(iso);
-  if (isNaN(d.getTime())) return '';
-  var pad = function(n) { return (n < 10 ? '0' : '') + n; };
-  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
-         'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-}
-
-// 7 editable flight columns. `field` is the HubSpot internal property name.
-// `type` is 'text' | 'datetime' | 'select'. Picklist options for 'select'
-// columns come from data.propertyOptions[field] at load time.
-var FLIGHT_COLS = [
-  { field: 'insurance_policy',               key: 'insurancePolicy',             label: 'Insurance Policy',           type: 'select' },
-  { field: 'arrival_flight_number',          key: 'arrivalFlightNumber',         label: 'Arrival Flight Number',      type: 'text' },
-  { field: 'arrival_flight_time',            key: 'arrivalFlightTime',           label: 'Arrival Flight Time',        type: 'datetime' },
-  { field: 'internal_flight_number',         key: 'internalFlightNumber',        label: 'Internal Flight Number',     type: 'text' },
-  { field: 'internal_flight_departure_time', key: 'internalFlightDepartureTime', label: 'Internal Flight Departure',  type: 'datetime' },
-  { field: 'departure_flight_number',        key: 'departureFlightNumber',       label: 'Departure Flight Number',    type: 'text' },
-  { field: 'departure_time',                 key: 'departureTime',               label: 'Departure Time',             type: 'datetime' }
-];
-
-// Picklist options keyed by HubSpot internal property name — populated from
-// the API response at render time. Each entry is [{label, value}, ...].
-var PROPERTY_OPTIONS = {};
-
-function renderEmails(emails) {
-  if (!emails || !emails.length) return '<span class="text-gray-400">—</span>';
-  return '<div class="email-list">' + emails.map(function(e) {
-    var safe = esc(e);
-    return '<span class="email-item"><a href="mailto:' + safe + '">' + safe + '</a></span>';
-  }).join('') + '</div>';
-}
-
-function renderEditableCell(dealId, col, value) {
-  // Select (HubSpot enumeration) — render <select> with picklist options.
-  if (col.type === 'select') {
-    var current = value == null ? '' : String(value);
-    var options = PROPERTY_OPTIONS[col.field] || [];
-    var optionsHtml = '<option value=""></option>';
-    var matched = current === '';
-    for (var i = 0; i < options.length; i++) {
-      var v = String(options[i].value);
-      var l = options[i].label;
-      var selAttr = v === current ? ' selected' : '';
-      if (v === current) matched = true;
-      optionsHtml += '<option value="' + esc(v) + '"' + selAttr + '>' + esc(l) + '</option>';
-    }
-    // If the stored value isn't in the picklist (e.g. legacy / typo / option
-    // recently renamed), keep it visible so the user can see what's there.
-    if (!matched && current) {
-      optionsHtml += '<option value="' + esc(current) + '" selected>' + esc(current) + ' (legacy)</option>';
-    }
-    return '<td class="px-2 py-2">' +
-      '<select class="cell-input cell-select" ' +
-        'data-deal-id="' + esc(dealId) + '" ' +
-        'data-field="' + esc(col.field) + '" ' +
-        'data-original="' + esc(current) + '">' + optionsHtml +
-      '</select>' +
-    '</td>';
-  }
-
-  // Text / datetime — plain input.
-  var displayVal = col.type === 'datetime' ? isoToLocalInput(value) : (value || '');
-  var inputType = col.type === 'datetime' ? 'datetime-local' : 'text';
-  // data-original tracks the unsaved-baseline so we don't fire a save on blur
-  // when nothing actually changed.
-  return '<td class="px-2 py-2">' +
-    '<input class="cell-input" type="' + inputType + '" ' +
-      'data-deal-id="' + esc(dealId) + '" ' +
-      'data-field="' + esc(col.field) + '" ' +
-      'data-original="' + esc(displayVal) + '" ' +
-      'value="' + esc(displayVal) + '" />' +
-  '</td>';
 }
 
 function renderTable(deals, tableId) {
@@ -284,12 +177,9 @@ function renderTable(deals, tableId) {
       '<td class="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">' + esc(d.pipeline) + '</td>' +
       '<td class="px-4 py-3 text-sm text-gray-700 text-center">' + esc(d.travelYear) + '</td>' +
       '<td class="px-4 py-3 text-sm"><span class="px-2 py-1 rounded-full text-xs font-medium ' + stageBadge(d.stage) + '">' + esc(d.stage) + '</span></td>' +
-      '<td class="px-4 py-3 text-sm">' + renderEmails(d.contactEmails) + '</td>' +
+      ARRIVAL_COLS.map(function(c) { return renderArrivalCell(d, c); }).join('') +
       '<td class="px-4 py-3 text-sm fd-form-cell" data-deal-id="' + esc(d.id) + '">' + renderFormCell(d.id) + '</td>' +
       '<td class="px-4 py-3 text-sm fd-docs-cell" data-deal-id="' + esc(d.id) + '">' + renderDocsCell(d.id) + '</td>';
-    for (var c = 0; c < FLIGHT_COLS.length; c++) {
-      rows += renderEditableCell(d.id, FLIGHT_COLS[c], d[FLIGHT_COLS[c].key]);
-    }
     rows += '</tr>';
   }
 
@@ -299,13 +189,9 @@ function renderTable(deals, tableId) {
     '<th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider cursor-pointer" data-col="2">Pipeline &#x25B4;&#x25BE;</th>' +
     '<th class="px-4 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider cursor-pointer" data-col="3">Travel Year &#x25B4;&#x25BE;</th>' +
     '<th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider cursor-pointer" data-col="4">Stage &#x25B4;&#x25BE;</th>' +
-    '<th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Contact Emails</th>' +
+    ARRIVAL_COLS.map(function(c) { return '<th class="px-3 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">' + esc(c.label) + '</th>'; }).join('') +
     '<th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Flight Form</th>' +
     '<th class="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Tickets</th>';
-  for (var h = 0; h < FLIGHT_COLS.length; h++) {
-    // Editable columns are not sortable (no data-col, no cursor-pointer arrows).
-    headers += '<th class="px-3 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">' + esc(FLIGHT_COLS[h].label) + '</th>';
-  }
 
   return '<div class="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">' +
     '<div class="p-4 border-b border-gray-200"><input type="text" placeholder="Search students..." class="w-full md:w-64 px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" data-search="' + tableId + '"></div>' +
@@ -330,11 +216,11 @@ function renderSubTabs(deals, parentId) {
     buttons += '<button class="sub-tab-btn" data-subtab="' + parentId + '_p' + j + '">' + sortedPrograms[j][0] + ' <span class="ml-1 text-xs opacity-70">' + progCounted.length + '</span></button>';
   }
 
-  var allSummary = summaryFor(deals);
-  var content = '<div id="' + parentId + '_all" class="sub-tab-content">' + renderSummaryCards(allSummary) + renderTable(deals, parentId + '_all_tbl') + '</div>';
+  var content = '<div id="' + parentId + '_all" class="sub-tab-content">' + renderTable(deals, parentId + '_all_tbl') + '</div>';
   for (var j = 0; j < sortedPrograms.length; j++) {
-    var pSummary = summaryFor(sortedPrograms[j][1]);
-    content += '<div id="' + parentId + '_p' + j + '" class="sub-tab-content hidden">' + renderSummaryCards(pSummary) + renderTable(sortedPrograms[j][1], parentId + '_p' + j + '_tbl') + '</div>';
+    content += '<div id="' + parentId + '_p' + j + '" class="sub-tab-content hidden">' +
+      renderProgramBar(sortedPrograms[j][0], sortedPrograms[j][1]) +
+      renderTable(sortedPrograms[j][1], parentId + '_p' + j + '_tbl') + '</div>';
   }
 
   return '<div class="flex flex-wrap gap-2 mb-5 pb-3 border-b border-gray-200 sub-tab-bar">' + buttons + '</div>' + content;
@@ -359,8 +245,6 @@ function isExcludedFromFlights(deal) {
 }
 
 function renderDashboard(data) {
-  // Picklist options (insurance_policy, etc.) — populated for renderEditableCell.
-  PROPERTY_OPTIONS = (data && data.propertyOptions) || {};
 
   // Rebuild each season tab with Closed Lost / Cancelled deals stripped out,
   // and refresh the per-tab "counted" badge so the headers match what's shown.
@@ -388,10 +272,6 @@ function renderDashboard(data) {
     overall.app += s.app;
   }
 
-  document.getElementById('stat-students').textContent = overall.count;
-  document.getElementById('stat-confirmed').textContent = overall.confirmed;
-  document.getElementById('stat-deposit').textContent = overall.deposit;
-  document.getElementById('stat-app').textContent = overall.app;
 
   var updatedDate = new Date(data.updatedAt).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
   document.getElementById('subtitle').textContent = overall.count + ' students with flights to coordinate · Live from HubSpot · Updated ' + updatedDate;
@@ -421,6 +301,7 @@ function renderDashboard(data) {
   document.getElementById('loading').classList.add('hidden');
   document.getElementById('dashboard').classList.remove('hidden');
   attachListeners();
+  attachArrivalListeners();
 
   // Flight form + tickets come from a second, login-checked call so the
   // table appears straight away and these columns fill in after.
@@ -430,7 +311,7 @@ function renderDashboard(data) {
 }
 
 // ═══════════════════════════════════════════
-// SAVE — POST to /api/flights-update
+// TOAST
 // ═══════════════════════════════════════════
 function showToast(message, kind) {
   var t = document.getElementById('toast');
@@ -439,39 +320,6 @@ function showToast(message, kind) {
   t.className = 'show ' + (kind || '');
   clearTimeout(showToast._timer);
   showToast._timer = setTimeout(function() { t.className = ''; }, 3500);
-}
-
-async function saveCell(input) {
-  var dealId = input.dataset.dealId;
-  var field = input.dataset.field;
-  var newVal = input.value;
-  var original = input.dataset.original || '';
-  if (newVal === original) return; // nothing changed
-
-  input.dataset.saving = 'true';
-  delete input.dataset.saved;
-  delete input.dataset.error;
-
-  try {
-    var resp = await fetch('/api/flights-update', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ dealId: dealId, field: field, value: newVal })
-    });
-    var body = await resp.json().catch(function() { return {}; });
-    if (!resp.ok) throw new Error(body.error || ('HTTP ' + resp.status));
-
-    delete input.dataset.saving;
-    input.dataset.saved = 'true';
-    input.dataset.original = newVal;
-    setTimeout(function() { delete input.dataset.saved; }, 1500);
-  } catch (err) {
-    delete input.dataset.saving;
-    input.dataset.error = 'true';
-    showToast('Save failed: ' + err.message, 'error');
-    setTimeout(function() { delete input.dataset.error; }, 4000);
-  }
 }
 
 // ═══════════════════════════════════════════
@@ -502,26 +350,10 @@ function attachListeners() {
       var filter = this.value.toLowerCase();
       var container = this.closest('.sub-tab-content');
       container.querySelectorAll('.data-row').forEach(function(row) {
-        row.style.display = row.textContent.toLowerCase().indexOf(filter) !== -1 ? '' : 'none';
+        var text = row.textContent + ' ' + Array.prototype.map.call(row.querySelectorAll('input'), function(i) { return i.value; }).join(' ');
+        row.style.display = text.toLowerCase().indexOf(filter) !== -1 ? '' : 'none';
       });
     });
-  });
-
-  // Auto-save editable flight cells. Inputs save on blur (and on Enter via blur);
-  // selects save the moment the value changes.
-  document.querySelectorAll('.cell-input').forEach(function(input) {
-    input.addEventListener('blur', function() { saveCell(this); });
-    if (input.tagName === 'SELECT') {
-      input.addEventListener('change', function() { saveCell(this); });
-    } else {
-      input.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter') { e.preventDefault(); this.blur(); }
-        if (e.key === 'Escape') {
-          this.value = this.dataset.original || '';
-          this.blur();
-        }
-      });
-    }
   });
 
   document.querySelectorAll('th[data-col]').forEach(function(th) {
@@ -550,6 +382,141 @@ function attachListeners() {
   });
 }
 
+
+
+// ═══════════════════════════════════════════
+// PROGRAM ARRIVAL DETAILS
+// Set per program (the bar on each program tab fills every student in it) and
+// overridable per student (the cells). Stored on each deal; shown to the
+// student in the portal. Saved through /api/flights-update.
+// ═══════════════════════════════════════════
+var ARRIVAL_COLS = [
+  { field: 'program_arrival_window',    key: 'programArrivalWindow',    label: 'Arrival Window',    placeholder: 'e.g. 1 Feb 2027, 8am–2pm' },
+  { field: 'program_arrival_airport',   key: 'programArrivalAirport',   label: 'Arrival Airport',   placeholder: 'e.g. Nadi (NAN)' },
+  { field: 'program_departure_airport', key: 'programDepartureAirport', label: 'Departure Airport', placeholder: 'e.g. Auckland (AKL)' }
+];
+
+function renderArrivalCell(d, col) {
+  var v = d[col.key] || '';
+  return '<td class="px-2 py-2"><input class="cell-input arrival-input" type="text" ' +
+    'data-deal-id="' + esc(d.id) + '" data-field="' + esc(col.field) + '" data-original="' + esc(v) + '" ' +
+    'value="' + esc(v) + '" placeholder="—" aria-label="' + esc(col.label) + '"></td>';
+}
+
+// One value if every student in the program has it, else null (they differ).
+function commonValue(deals, key) {
+  var first = deals.length ? (deals[0][key] || '') : '';
+  for (var i = 1; i < deals.length; i++) if ((deals[i][key] || '') !== first) return null;
+  return first;
+}
+
+function renderProgramBar(programName, deals) {
+  var ids = deals.map(function(d) { return d.id; });
+  var fields = ARRIVAL_COLS.map(function(c) {
+    var common = commonValue(deals, c.key);
+    var ph = common === null ? 'Varies by student — type to set for all' : c.placeholder;
+    return '<label class="flex-1 min-w-0 block"><span class="block text-xs font-semibold text-gray-600 mb-1">' + esc(c.label) + '</span>' +
+      '<input type="text" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm program-bar-input" ' +
+      'data-field="' + esc(c.field) + '" data-key="' + esc(c.key) + '" data-common="' + (common === null ? '' : esc(common)) + '" data-mixed="' + (common === null ? '1' : '') + '" ' +
+      'value="' + esc(common || '') + '" placeholder="' + esc(ph) + '"></label>';
+  }).join('');
+  return '<div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4 mb-4 program-bar" data-deal-ids="' + esc(ids.join(',')) + '" data-program="' + esc(programName) + '">' +
+    '<div class="text-sm font-semibold text-gray-800 mb-1">Program arrival details: ' + esc(programName) + '</div>' +
+    '<div class="text-xs text-gray-500 mb-3">Applies to all ' + ids.length + ' student' + (ids.length === 1 ? '' : 's') + ' on this tab and shows in their portal. Change one student in their row below.</div>' +
+    '<div class="flex flex-col md:flex-row gap-3 md:items-end">' + fields +
+      '<button type="button" class="program-bar-apply px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700 whitespace-nowrap">Apply to all ' + ids.length + '</button>' +
+    '</div></div>';
+}
+
+function setDealValue(dealId, field, key, value) {
+  var d = DEALS_BY_ID[dealId];
+  if (d) d[key] = value;
+  document.querySelectorAll('.arrival-input[data-deal-id="' + dealId + '"][data-field="' + field + '"]').forEach(function(inp) {
+    inp.value = value; inp.dataset.original = value;
+  });
+}
+
+async function postUpdate(body) {
+  var resp = await fetch('/api/flights-update', {
+    method: 'POST', credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  var out = await resp.json().catch(function() { return {}; });
+  if (!resp.ok) throw new Error(out.error || ('HTTP ' + resp.status));
+  return out;
+}
+
+async function saveArrivalCell(input) {
+  var val = input.value.trim();
+  if (val === (input.dataset.original || '')) return;
+  input.dataset.saving = 'true';
+  delete input.dataset.saved; delete input.dataset.error;
+  try {
+    await postUpdate({ dealId: input.dataset.dealId, field: input.dataset.field, value: val });
+    delete input.dataset.saving;
+    var col = ARRIVAL_COLS.filter(function(c) { return c.field === input.dataset.field; })[0];
+    setDealValue(input.dataset.dealId, input.dataset.field, col.key, val);
+    input.dataset.saved = 'true';
+    setTimeout(function() { delete input.dataset.saved; }, 1500);
+  } catch (err) {
+    delete input.dataset.saving;
+    input.dataset.error = 'true';
+    showToast('Save failed: ' + err.message, 'error');
+    setTimeout(function() { delete input.dataset.error; }, 4000);
+  }
+}
+
+async function applyProgramBar(bar) {
+  var ids = (bar.dataset.dealIds || '').split(',').filter(Boolean);
+  var changes = [];
+  bar.querySelectorAll('.program-bar-input').forEach(function(inp) {
+    var val = inp.value.trim();
+    var mixed = inp.dataset.mixed === '1';
+    // Unchanged and not mixed → nothing to do. Mixed and left blank → leave the
+    // individual values alone rather than wiping them.
+    if (mixed ? val === '' : val === (inp.dataset.common || '')) return;
+    changes.push({ inp: inp, field: inp.dataset.field, key: inp.dataset.key, value: val });
+  });
+  if (!changes.length) { showToast('Nothing to change', ''); return; }
+  var anyOverride = changes.some(function(c) {
+    return ids.some(function(id) { var d = DEALS_BY_ID[id]; return d && (d[c.key] || '') && (d[c.key] || '') !== c.value; });
+  });
+  if (anyOverride && !window.confirm('Set this for all ' + ids.length + ' students in ' + bar.dataset.program + '? It replaces any values set for individual students.')) return;
+  var btn = bar.querySelector('.program-bar-apply');
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try {
+    for (var i = 0; i < changes.length; i++) {
+      var c = changes[i];
+      await postUpdate({ dealIds: ids, field: c.field, value: c.value });
+      ids.forEach(function(id) { setDealValue(id, c.field, c.key, c.value); });
+      c.inp.dataset.common = c.value; c.inp.dataset.mixed = '';
+    }
+    showToast('Saved for ' + ids.length + ' students', 'success');
+  } catch (err) {
+    showToast('Save failed: ' + err.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = 'Apply to all ' + ids.length;
+  }
+}
+
+function attachArrivalListeners() {
+  document.querySelectorAll('.arrival-input').forEach(function(input) {
+    input.addEventListener('blur', function() { saveArrivalCell(this); });
+    input.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') { e.preventDefault(); this.blur(); }
+      if (e.key === 'Escape') { this.value = this.dataset.original || ''; this.blur(); }
+    });
+  });
+  document.querySelectorAll('.program-bar-apply').forEach(function(btn) {
+    btn.addEventListener('click', function() { applyProgramBar(btn.closest('.program-bar')); });
+  });
+  document.querySelectorAll('.program-bar-input').forEach(function(inp) {
+    inp.addEventListener('keydown', function(e) {
+      if (e.key === 'Enter') { e.preventDefault(); applyProgramBar(inp.closest('.program-bar')); }
+    });
+  });
+}
 
 // ═══════════════════════════════════════════
 // FLIGHT FORM DETAILS + TICKETS

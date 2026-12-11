@@ -28,14 +28,21 @@ export default async (request, context) => {
 
   // Identify the caller from the Netlify Identity JWT cookie.
   const user = await readUserFromRequest(request);
-  if (!user) return unauthorized("Sign in required.");
+  if (!user) {
+    // The token in nf_jwt only lasts an hour, but the browser still holds the
+    // long-lived login. For a page load, renew it and come straight back
+    // instead of showing "Access denied". (Only a real sign-in prompt if there
+    // is no saved login.) Anything that isn't a page gets the plain 401.
+    if (isPageRequest(request)) return refreshSessionPage();
+    return unauthorized("Sign in required.");
+  }
 
   const roles = user.app_metadata?.roles || [];
 
   // Admin always passes.
   if (roles.includes(ADMIN_ROLE)) {
     noteVisit(request, context, slug, url);
-    return context.next();
+    return withKeepalive(await context.next());
   }
 
   const store = openEdgeStore();
@@ -54,7 +61,7 @@ export default async (request, context) => {
 
   if (canAccess({ email: user.email, roles, slug, dashboard, grants })) {
     noteVisit(request, context, slug, url);
-    return context.next();
+    return withKeepalive(await context.next());
   }
   return unauthorized("You haven't been given access to this dashboard.");
 };
@@ -156,6 +163,95 @@ async function readUserFromRequest(request) {
   } catch {
     return null;
   }
+}
+
+// ─────────────────────────────────────────────
+// Session keep-alive
+// ─────────────────────────────────────────────
+function isPageRequest(request) {
+  if (request.method !== "GET") return false;
+  const accept = request.headers.get("accept") || "";
+  return accept.includes("text/html");
+}
+
+const KEEPALIVE_TAG = '<script src="/assets/session-keepalive.js" defer></script>';
+
+// Add the keep-alive script to dashboard pages so the hourly token is renewed
+// while someone works (see assets/session-keepalive.js). Non-HTML responses,
+// and pages that already include it, pass through untouched.
+async function withKeepalive(res) {
+  try {
+    const type = res.headers.get("content-type") || "";
+    if (!type.includes("text/html") || res.status !== 200) return res;
+    const html = await res.text();
+    if (html.includes("/assets/session-keepalive.js")) return new Response(html, res);
+    const i = html.lastIndexOf("</body>");
+    const out = i === -1 ? html + KEEPALIVE_TAG : html.slice(0, i) + KEEPALIVE_TAG + html.slice(i);
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return new Response(out, { status: res.status, statusText: res.statusText, headers });
+  } catch {
+    return res;
+  }
+}
+
+// Shown when the hourly token has expired (or is missing) on a page load.
+// Renews it with the saved login and reloads; if there's no saved login, or
+// renewing didn't take, links to the home page to sign in. A short-lived
+// marker stops it reloading in a loop.
+function refreshSessionPage() {
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Signing you back in…</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>
+      body { font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+        background: #0b1020; color: #e8ecf6; min-height: 100vh;
+        display: grid; place-items: center; margin: 0; }
+      .card { text-align: center; padding: 40px 32px; border: 1px solid #2a335a;
+        border-radius: 14px; background: #171f3a; max-width: 420px; }
+      h1 { margin: 0 0 12px; font-size: 20px; }
+      p { margin: 0 0 20px; color: #9aa3c0; }
+      a { color: #7c9bff; text-decoration: none; font-weight: 600; }
+    </style>
+    <script src="https://identity.netlify.com/v1/netlify-identity-widget.js"></script>
+    </head><body><div class="card">
+    <h1 id="h">Signing you back in…</h1>
+    <p id="p">One moment.</p>
+    <a id="a" href="/" style="display:none">Sign in on the dashboards home page →</a>
+    </div>
+    <script>
+    (function () {
+      var KEY = "pdSessionRefreshAt";
+      function giveUp() {
+        document.getElementById("h").textContent = "Sign in required";
+        document.getElementById("p").textContent = "Your session has ended. Sign in again to continue.";
+        document.getElementById("a").style.display = "inline";
+      }
+      var last = 0;
+      try { last = Number(sessionStorage.getItem(KEY)) || 0; } catch (e) {}
+      if (Date.now() - last < 15000) return giveUp();       // just tried: don't loop
+      if (!window.netlifyIdentity) return giveUp();
+      var settled = false;
+      netlifyIdentity.on("init", function (user) {
+        if (settled) return; settled = true;
+        if (!user) return giveUp();
+        user.jwt(true).then(function (token) {
+          if (!token) return giveUp();
+          var exp = 3600;
+          try { exp = Math.max(60, JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp - Math.floor(Date.now() / 1000)); } catch (e) {}
+          document.cookie = "nf_jwt=" + token + "; path=/; max-age=" + exp + "; secure; samesite=lax";
+          try { sessionStorage.setItem(KEY, String(Date.now())); } catch (e) {}
+          location.reload();
+        }).catch(giveUp);
+      });
+      try { netlifyIdentity.init(); } catch (e) { giveUp(); }
+      setTimeout(function () { if (!settled) { settled = true; giveUp(); } }, 8000);
+    })();
+    </script></body></html>`;
+  return new Response(html, {
+    status: 401,
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+  });
 }
 
 function unauthorized(message) {
