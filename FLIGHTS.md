@@ -41,7 +41,12 @@ To give xtravel access: invite their login, then go to **Manage access → Dashb
 
 `/api/flights-update` used to accept edits from anyone, with no login. It now needs a login with Flights access.
 
-**Not changed:** `/api/enrollment`, which this page and others load the student list from, still doesn't check the login. Anyone with the URL can read it, including student names, emails and (per `enrollment.js`) home addresses. Fixing it needs checking against every dashboard that calls it, so it's a separate change.
+`/api/enrollment`, which this page and the Enrollment dashboard load students from, now also checks the login (see "WHO MAY CALL THIS" in `enrollment.js`):
+- **Enrollment dashboard access:** everything, as before.
+- **Flights access only** (e.g. the travel agent): the student list without payments, phone numbers, home addresses, T-shirt sizes or drop notes. The Flights page doesn't use any of those.
+- **Anyone else:** 401 if not signed in, 403 if signed in without either dashboard.
+
+The response is now `Cache-Control: private, no-store`. It used to be `public, max-age=60`, which let shared caches serve it to anyone.
 
 ## Files
 
@@ -51,6 +56,8 @@ To give xtravel access: invite their login, then go to **Manage access → Dashb
 - `netlify/functions/_shared/flight-data.mjs`: mapping and validation, with no network calls
 - `netlify/functions/_shared/flights-access.mjs`: the login and access check
 - `netlify/functions/flights-update.js`: now login-checked
+- `netlify/functions/enrollment.js`: now login-checked, with a reduced response for Flights-only users
+- `netlify/functions/_shared/api-access.mjs`: shared "which dashboards may this person use" check for `/api/*`
 - `test/flight-data.test.mjs`: run with `npm run test:flights`
 
 The Unearthed ticket tool (`ue-flights/`, `flight-tickets.js`) is unchanged.

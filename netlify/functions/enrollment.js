@@ -6,6 +6,56 @@
 import shirt from './_shared/shirt.js';
 import drops from './_shared/drops.mjs';
 import { applySubmissions } from './_shared/apply-source.mjs';
+import { verifiedUser } from './_shared/identity.mjs';
+import { loadAccessInputs, allowedSlugs } from './_shared/api-access.mjs';
+
+// ═══════════════════════════════════════════
+// WHO MAY CALL THIS
+// ═══════════════════════════════════════════
+// /api/* bypasses auth-gate.js, so this used to be readable by anyone with the
+// URL: names, emails, phones, home addresses, payments. Now:
+//   - signed in with the Enrollment dashboard → everything, as before;
+//   - signed in with only the Flights dashboard (e.g. the travel agent) → the
+//     student list without money, phones, addresses, shirt sizes or drop notes
+//     (redactForFlights) — the Flights page uses none of those;
+//   - anyone else → 401 / 403.
+// Defaults must match dashboards.json → allowedRoles for each slug; a saved
+// permissions entry overrides them, and per-person grants win over both.
+export const ACCESS_DEFAULTS = {
+  enrollment: ['admissions', 'outreach', 'programs', 'operations'],
+  flights: ['admin', 'operations', 'flights']
+};
+
+// Tests set globalThis.__ENROLLMENT_AUTH_FOR_TESTS = async (req) => ({ user, inputs })
+// (the test imports this module several times with cache-busters, so a
+// module-level setter wouldn't reach every copy).
+async function resolveAccess(req) {
+  const hook = globalThis.__ENROLLMENT_AUTH_FOR_TESTS;
+  if (typeof hook === 'function') return hook(req);
+  const user = await verifiedUser(req, 'enrollment');
+  if (!user) return { user: null };
+  return { user, inputs: await loadAccessInputs(ACCESS_DEFAULTS) };
+}
+
+// Per-deal fields a Flights-only caller may see.
+const FLIGHTS_DEAL_FIELDS = [
+  'id', 'studentName', 'pdProgram', 'pipeline', 'season', 'travelYear', 'stage', 'excludeFromCount',
+  'dropped', 'hubspotUrl', 'insurancePolicy', 'arrivalFlightNumber', 'arrivalFlightTime',
+  'internalFlightNumber', 'internalFlightDepartureTime', 'departureFlightNumber', 'departureTime',
+  'contactEmails'
+];
+const FLIGHTS_TOP_FIELDS = ['updatedAt', 'totalStudents', 'droppedStudents', 'dropsAvailable', 'currentTabs', 'pastTabs', 'propertyOptions'];
+
+export function redactForFlights(payload) {
+  const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => k in obj).map((k) => [k, obj[k]]));
+  const tabs = (list) => (list || []).map((t) => ({ ...t, deals: (t.deals || []).map((d) => pick(d, FLIGHTS_DEAL_FIELDS)) }));
+  const out = pick(payload, FLIGHTS_TOP_FIELDS);
+  out.currentTabs = tabs(payload.currentTabs);
+  out.pastTabs = tabs(payload.pastTabs);
+  out.redacted = 'flights';
+  return out;
+}
+
 
 const HUBSPOT_API = 'https://api.hubapi.com';
 const PORTAL_ID = '3855728';
@@ -924,6 +974,20 @@ function groupBySeason(deals) {
 // NETLIFY HANDLER
 // ═══════════════════════════════════════════
 export default async (req) => {
+  const access = await resolveAccess(req);
+  if (!access.user) {
+    return new Response(JSON.stringify({ error: 'Sign in required.' }), {
+      status: 401, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+    });
+  }
+  const allowed = allowedSlugs(access.user, access.inputs);
+  const fullAccess = allowed.has('enrollment');
+  if (!fullAccess && !allowed.has('flights')) {
+    return new Response(JSON.stringify({ error: "You don't have access to enrollment data." }), {
+      status: 403, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+    });
+  }
+
   const token = process.env.HUBSPOT_TOKEN;
   if (!token) {
     return new Response(JSON.stringify({ error: 'HUBSPOT_TOKEN not set' }), {
@@ -987,7 +1051,7 @@ export default async (req) => {
     const droppedCount = processed.filter(d => d.dropped).length;
     console.log(`enrollment: ${studentDeals.length} students counted, ${droppedCount} marked dropped (their money still counts)`);
 
-    return new Response(JSON.stringify({
+    const payload = {
       updatedAt: new Date().toISOString(),
       totalStudents: studentDeals.length,
       totalAmount,
@@ -1014,11 +1078,14 @@ export default async (req) => {
       // diagnosable from the dashboard itself rather than only from the logs.
       applicationLookupError: appIndex.error || '',
       applicationsIndexed: appIndex.byEmail ? appIndex.byEmail.size : 0
-    }), {
+    };
+
+    return new Response(JSON.stringify(fullAccess ? payload : redactForFlights(payload)), {
       headers: {
         'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=60'
+        // Private: the body depends on who's asking, and it's personal data.
+        // (Was `public, max-age=60`, which let a shared cache serve it to anyone.)
+        'Cache-Control': 'private, no-store'
       }
     });
   } catch (err) {

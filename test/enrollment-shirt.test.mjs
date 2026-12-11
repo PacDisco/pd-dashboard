@@ -252,6 +252,20 @@ const check = (name, fn) => {
 
 installStub();
 
+// /api/enrollment now requires a login (see WHO MAY CALL THIS in enrollment.js).
+// Default for this file: an admin, i.e. the full payload, as before.
+const asUser = (user, grants = null) => async () => ({
+  user,
+  inputs: {
+    grants,
+    dashboards: {
+      enrollment: { slug: 'enrollment', allowedRoles: ['admissions', 'outreach', 'programs', 'operations'] },
+      flights: { slug: 'flights', allowedRoles: ['admin', 'operations', 'flights'] }
+    }
+  }
+});
+globalThis.__ENROLLMENT_AUTH_FOR_TESTS = asUser({ email: 'jake@x.com', roles: ['admin'] });
+
 // Cache-buster on the import so the second run gets a fresh module (and so a
 // fresh, empty Jotform cache).
 const mod = await import('../netlify/functions/enrollment.js?run=1');
@@ -448,6 +462,41 @@ check('the payload reports how many applications were indexed', () => {
 // REPORT
 // ═══════════════════════════════════════════
 let failed = 0;
+// ── Access: who may call /api/enrollment ─────────────────────────────
+jotformShouldFail = false;
+async function callAs(hook, run) {
+  globalThis.__ENROLLMENT_AUTH_FOR_TESTS = hook;
+  const m = await import(`../netlify/functions/enrollment.js?access=${run}`);
+  return m.default(new Request('https://example.invalid/api/enrollment'));
+}
+const noSession = await callAs(async () => ({ user: null }), 1);
+check('no session → 401, nothing leaked', () => { assert.equal(noSession.status, 401); });
+
+const stranger = await callAs(asUser({ email: 'x@y.com', roles: ['contractor'] }), 2);
+check('signed in without Enrollment or Flights → 403', () => { assert.equal(stranger.status, 403); });
+
+const agentResp = await callAs(asUser({ email: 'agent@xtravel.co.nz', roles: [] }, { users: { 'agent@xtravel.co.nz': ['flights'] } }), 3);
+const agent = await agentResp.json();
+const agentDeals = [].concat(...(agent.currentTabs || []).concat(agent.pastTabs || []).map((t) => t.deals));
+check('Flights-only login gets the student list without money, phones or addresses', () => {
+  assert.equal(agentResp.status, 200);
+  assert.equal(agent.redacted, 'flights');
+  assert.equal(agentDeals.length, 10);
+  for (const k of ['totalAmount', 'totalPaid', 'outstanding', 'shirtSizeOptions']) assert.ok(!(k in agent), `top-level ${k} leaked`);
+  for (const d of agentDeals) {
+    for (const k of ['amount', 'totalPaid', 'contacts', 'shippingAddress', 'shirtSize', 'dropReason']) assert.ok(!(k in d), `${k} leaked`);
+    assert.ok(Array.isArray(d.contactEmails) && 'studentName' in d && 'arrivalFlightNumber' in d);
+  }
+  assert.match(agentResp.headers.get('cache-control'), /private/);
+});
+
+const admissions = await callAs(asUser({ email: 'megan@x.com', roles: ['admissions'] }), 4);
+const adm = await admissions.json();
+check('Enrollment access still gets the full payload', () => {
+  assert.equal(admissions.status, 200);
+  assert.ok('totalPaid' in adm && !adm.redacted);
+});
+
 for (const [status, name] of results) {
   if (status === 'FAIL') failed++;
   console.log(`  ${status} ${name}`);
