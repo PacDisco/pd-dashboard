@@ -38,7 +38,7 @@
   .check { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); cursor: pointer; }
   .check input { accent-color: var(--accent-2); }
   .meta { color: var(--muted); font-size: 12px; margin: 0 0 16px; }
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 14px; margin-bottom: 26px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 14px; margin-bottom: 26px; }
   .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; position: relative; overflow: hidden; }
   .kpi::before { content: ''; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, var(--accent), var(--accent-2) 70%, transparent); }
   .kpi .l { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
@@ -106,9 +106,9 @@
     <div class="card"><h2>How the real source was found</h2><p class="sub"><span class="chip b-hubspot">HubSpot</span> HubSpot's Original Source (it tracked the visit). <span class="chip b-site">Site</span> the quiz / application's own first-visit record. <span class="chip b-recovered">Recovered</span> an Offline record whose drill-downs name the channel (same rules as the Sales Funnel). <span class="chip b-none">Unknown</span> nothing to go on.</p><div id="basis"></div></div>
   </div>
 
-  <div class="card"><h2>Channel funnel</h2><p class="sub">By real source. Click a channel to filter the campaign table and the lead list.</p><div class="scroll" id="funnel"></div></div>
+  <div class="card"><h2>Channel funnel</h2><p class="sub">By real source, from lead to sale. Opps and sales are these leads' HubSpot deals (Student on the deal) up to today, counted the same way as Marketing Performance. Recent leads have had less time to buy, so judge a short range on fee paid. Click a channel to filter the campaign table and the lead list.</p><div class="scroll" id="funnel"></div></div>
   <div class="card"><h2>Markets</h2><p class="sub">By country: what the lead told us, or where they browsed from if they didn't say. Click a market to filter everything below it. Same rules as Marketing Performance.</p><div class="scroll" id="markets"></div></div>
-  <div class="card"><h2>Campaigns &amp; referrers</h2><p class="sub">Source › medium › campaign from the first visit (UTM tags, ad clicks, referring sites), or HubSpot's drill-down when the site didn't see the visit.</p><div class="scroll" id="campaigns"></div></div>
+  <div class="card"><h2>Campaigns &amp; referrers</h2><p class="sub">Source › medium › campaign from the first visit (UTM tags, ad clicks, referring sites), or HubSpot's drill-down when the site didn't see the visit. Campaigns with sales come first.</p><div class="scroll" id="campaigns"></div></div>
   <div class="card"><h2>Leads</h2><p class="sub" id="leadsSub"></p><div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn ghost" id="csv">Download CSV</button></div><div class="scroll" id="leads"></div><div class="pager" id="pager"></div></div>
 
   <div class="card"><details class="setup"><summary>Setup: getting the real source into HubSpot</summary>
@@ -142,6 +142,7 @@ async function load() {
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
     S.data = d; S.channel = ''; S.market = ''; S.page = 0;
+    if (d.dealsError) $('#msg').innerHTML = `<div class="err">Opportunities and sales couldn't be loaded from HubSpot (${esc(d.dealsError)}), so those columns are empty. Everything else is up to date.</div>`;
     const brands = [...new Set(d.leads.map((l) => l.brand).filter(Boolean))].sort();
     const cur = $('#brand').value;
     $('#brand').innerHTML = `<option value="">All</option>${brands.map((b) => `<option${b === cur ? ' selected' : ''}>${esc(b)}</option>`).join('')}`;
@@ -160,6 +161,15 @@ function filtered() {
 const count = (arr, f) => arr.reduce((m, x) => { const k = f(x); m.set(k, (m.get(k) || 0) + 1); return m; }, new Map());
 const pct = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '—');
 
+// One lead's stages added to a table row. Opportunities include sales, so
+// the stages only ever get smaller from left to right.
+function tally(r, l) {
+  r.leads++; if (l.quiz) r.quiz++; if (l.app) r.app++; if (l.app === 'complete' || l.app === 'paid') r.complete++; if (l.app === 'paid') r.paid++;
+  if (l.deal) r.opp++; if (l.deal === 'sale') r.sale++;
+}
+const DEAL_TH = '<th class="n">Opps</th><th class="n">Sales</th><th class="n">Lead → sale</th>';
+const dealTd = (r) => `<td class="n">${r.opp || ''}</td><td class="n">${r.sale ? `<strong>${r.sale}</strong>` : ''}</td><td class="n">${r.sale ? pct(r.sale, r.leads) : '—'}</td>`;
+
 let chart;
 function render() {
   const all = filtered();
@@ -170,12 +180,14 @@ function render() {
   const known = all.filter((l) => !/^Unknown/.test(l.real.channel));
   const quiz = all.filter((l) => l.quiz).length; const applied = all.filter((l) => l.app).length;
   const complete = all.filter((l) => l.app === 'complete' || l.app === 'paid').length; const paid = all.filter((l) => l.app === 'paid').length;
+  const opps = all.filter((l) => l.deal).length; const sales = all.filter((l) => l.deal === 'sale').length;
   $('#kpis').innerHTML = [
     ['Leads', all.length.toLocaleString(), 'contacts created in the range'],
     ['Real source known', pct(known.length, all.length), `${known.length.toLocaleString()} of ${all.length.toLocaleString()}`],
     ['“Offline” in HubSpot', offline.length.toLocaleString(), `${fixed.length.toLocaleString()} put back to their real channel`],
     ['Took the quiz', quiz.toLocaleString(), pct(quiz, all.length) + ' of leads'],
     ['Applications', applied.toLocaleString(), `${complete} complete · ${paid} fee paid`],
+    ['Sales', sales.toLocaleString(), `${opps} opportunities · ${pct(sales, all.length)} of leads`],
   ].map(([l, v, s]) => `<div class="kpi"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${s}</div></div>`).join('');
 
   // chart
@@ -201,27 +213,27 @@ function render() {
   // funnel
   const by = new Map();
   for (const l of all) {
-    const k = l.real.channel; const r = by.get(k) || { leads: 0, quiz: 0, app: 0, complete: 0, paid: 0, offline: 0 };
-    r.leads++; if (l.quiz) r.quiz++; if (l.app) r.app++; if (l.app === 'complete' || l.app === 'paid') r.complete++; if (l.app === 'paid') r.paid++; if (l.hubspot === 'Offline Sources') r.offline++;
+    const k = l.real.channel; const r = by.get(k) || { leads: 0, quiz: 0, app: 0, complete: 0, paid: 0, opp: 0, sale: 0, offline: 0 };
+    tally(r, l); if (l.hubspot === 'Offline Sources') r.offline++;
     by.set(k, r);
   }
   const rows = [...by].sort((a, b) => b[1].leads - a[1].leads);
-  $('#funnel').innerHTML = `<table><thead><tr><th>Real source</th><th class="n">Leads</th><th class="n">% of leads</th><th class="n">HubSpot said Offline</th><th class="n">Quiz</th><th class="n">Applied</th><th class="n">Complete</th><th class="n">Fee paid</th><th class="n">Lead → paid</th></tr></thead><tbody>
-    ${rows.map(([k, r]) => `<tr class="click${S.channel === k ? ' on' : ''}" data-ch="${esc(k)}"><td><span class="chip" style="background:${COLORS[k] || '#55BBD2'}22;color:${COLORS[k] || '#55BBD2'}">${esc(k)}</span></td><td class="n">${r.leads}</td><td class="n">${pct(r.leads, all.length)}</td><td class="n${r.offline ? ' off' : ''}">${r.offline || ''}</td><td class="n">${r.quiz || ''}</td><td class="n">${r.app || ''}</td><td class="n">${r.complete || ''}</td><td class="n">${r.paid || ''}</td><td class="n">${pct(r.paid, r.leads)}</td></tr>`).join('')}</tbody></table>`;
+  $('#funnel').innerHTML = `<table><thead><tr><th>Real source</th><th class="n">Leads</th><th class="n">% of leads</th><th class="n">HubSpot said Offline</th><th class="n">Quiz</th><th class="n">Applied</th><th class="n">Complete</th><th class="n">Fee paid</th>${DEAL_TH}</tr></thead><tbody>
+    ${rows.map(([k, r]) => `<tr class="click${S.channel === k ? ' on' : ''}" data-ch="${esc(k)}"><td><span class="chip" style="background:${COLORS[k] || '#55BBD2'}22;color:${COLORS[k] || '#55BBD2'}">${esc(k)}</span></td><td class="n">${r.leads}</td><td class="n">${pct(r.leads, all.length)}</td><td class="n${r.offline ? ' off' : ''}">${r.offline || ''}</td><td class="n">${r.quiz || ''}</td><td class="n">${r.app || ''}</td><td class="n">${r.complete || ''}</td><td class="n">${r.paid || ''}</td>${dealTd(r)}</tr>`).join('')}</tbody></table>`;
   document.querySelectorAll('[data-ch]').forEach((tr) => tr.onclick = () => { S.channel = S.channel === tr.dataset.ch ? '' : tr.dataset.ch; S.page = 0; render(); });
 
   // markets (within the selected channel, if any)
   const inChannel = S.channel ? all.filter((l) => l.real.channel === S.channel) : all;
   const mk = new Map();
   for (const l of inChannel) {
-    const k = l.market || 'Unknown'; const r = mk.get(k) || { leads: 0, quiz: 0, app: 0, complete: 0, paid: 0 };
-    r.leads++; if (l.quiz) r.quiz++; if (l.app) r.app++; if (l.app === 'complete' || l.app === 'paid') r.complete++; if (l.app === 'paid') r.paid++;
+    const k = l.market || 'Unknown'; const r = mk.get(k) || { leads: 0, quiz: 0, app: 0, complete: 0, paid: 0, opp: 0, sale: 0 };
+    tally(r, l);
     mk.set(k, r);
   }
   const mrows = [...mk].sort((a, b) => (a[0] === 'Unknown') - (b[0] === 'Unknown') || b[1].leads - a[1].leads);
   const unknownM = (mk.get('Unknown') || {}).leads || 0;
-  $('#markets').innerHTML = `<table><thead><tr><th>Market</th><th class="n">Leads</th><th class="n">% of leads</th><th class="n">Quiz</th><th class="n">Applied</th><th class="n">Complete</th><th class="n">Fee paid</th><th class="n">Lead → paid</th></tr></thead><tbody>
-    ${mrows.map(([k, r]) => `<tr class="click${S.market === k ? ' on' : ''}" data-mk="${esc(k)}"><td>${k === 'Unknown' ? '<span class="em">Unknown</span>' : esc(k)}</td><td class="n">${r.leads}</td><td class="n">${pct(r.leads, inChannel.length)}</td><td class="n">${r.quiz || ''}</td><td class="n">${r.app || ''}</td><td class="n">${r.complete || ''}</td><td class="n">${r.paid || ''}</td><td class="n">${pct(r.paid, r.leads)}</td></tr>`).join('')}</tbody></table>
+  $('#markets').innerHTML = `<table><thead><tr><th>Market</th><th class="n">Leads</th><th class="n">% of leads</th><th class="n">Quiz</th><th class="n">Applied</th><th class="n">Complete</th><th class="n">Fee paid</th>${DEAL_TH}</tr></thead><tbody>
+    ${mrows.map(([k, r]) => `<tr class="click${S.market === k ? ' on' : ''}" data-mk="${esc(k)}"><td>${k === 'Unknown' ? '<span class="em">Unknown</span>' : esc(k)}</td><td class="n">${r.leads}</td><td class="n">${pct(r.leads, inChannel.length)}</td><td class="n">${r.quiz || ''}</td><td class="n">${r.app || ''}</td><td class="n">${r.complete || ''}</td><td class="n">${r.paid || ''}</td>${dealTd(r)}</tr>`).join('')}</tbody></table>
     <p class="em" style="margin-top:8px">${pct(inChannel.length - unknownM, inChannel.length)} of these leads have a known country.</p>`;
   document.querySelectorAll('[data-mk]').forEach((tr) => tr.onclick = () => { S.market = S.market === tr.dataset.mk ? '' : tr.dataset.mk; S.page = 0; render(); });
 
@@ -231,32 +243,33 @@ function render() {
   for (const l of view) {
     const s = l.site; const key = s && s.channel !== 'Direct Traffic' ? [s.source || '(none)', s.medium || '—', s.campaign || '—'].join(' › ') : l.real.detail ? `${l.real.detail} (HubSpot)` : null;
     if (!key) continue;
-    const r = camp.get(key) || { ch: l.real.channel, leads: 0, app: 0, paid: 0 };
-    r.leads++; if (l.app) r.app++; if (l.app === 'paid') r.paid++; camp.set(key, r);
+    const r = camp.get(key) || { ch: l.real.channel, leads: 0, quiz: 0, app: 0, complete: 0, paid: 0, opp: 0, sale: 0 };
+    tally(r, l); camp.set(key, r);
   }
-  const crow = [...camp].sort((a, b) => b[1].leads - a[1].leads).slice(0, 60);
-  $('#campaigns').innerHTML = crow.length ? `<table><thead><tr><th>Source › medium › campaign</th><th>Channel</th><th class="n">Leads</th><th class="n">Applied</th><th class="n">Fee paid</th></tr></thead><tbody>${crow.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="em">${esc(r.ch)}</td><td class="n">${r.leads}</td><td class="n">${r.app || ''}</td><td class="n">${r.paid || ''}</td></tr>`).join('')}</tbody></table>` : '<p class="em">No campaign or referrer details for these leads yet.</p>';
+  const crow = [...camp].sort((a, b) => b[1].sale - a[1].sale || b[1].leads - a[1].leads).slice(0, 60);
+  $('#campaigns').innerHTML = crow.length ? `<table><thead><tr><th>Source › medium › campaign</th><th>Channel</th><th class="n">Leads</th><th class="n">Applied</th><th class="n">Fee paid</th>${DEAL_TH}</tr></thead><tbody>${crow.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="em">${esc(r.ch)}</td><td class="n">${r.leads}</td><td class="n">${r.app || ''}</td><td class="n">${r.paid || ''}</td>${dealTd(r)}</tr>`).join('')}</tbody></table>` : '<p class="em">No campaign or referrer details for these leads yet.</p>';
 
   // leads
   $('#leadsSub').textContent = `${view.length.toLocaleString()} leads${S.channel ? ` from ${S.channel}` : ''}${S.market ? ` in ${S.market}` : ''}, newest first.`;
   const pageRows = view.slice(S.page * PAGE, (S.page + 1) * PAGE);
   const basis = (b) => `<span class="chip ${names[b]?.[1] || 'b-none'}">${names[b]?.[0] || b}</span>`;
-  $('#leads').innerHTML = `<table><thead><tr><th>Created</th><th>Lead</th><th>HubSpot says</th><th>Real source</th><th>Market</th><th>First visit</th><th>“How did you find us?”</th><th>Quiz</th><th>Application</th></tr></thead><tbody>
+  $('#leads').innerHTML = `<table><thead><tr><th>Created</th><th>Lead</th><th>HubSpot says</th><th>Real source</th><th>Market</th><th>First visit</th><th>“How did you find us?”</th><th>Quiz</th><th>Application</th><th>Deal</th></tr></thead><tbody>
     ${pageRows.map((l) => `<tr><td class="em">${l.created ? new Date(l.created).toLocaleDateString() : ''}</td>
       <td>${l.id ? `<a href="https://app.hubspot.com/contacts/3855728/record/0-1/${esc(l.id)}" target="_blank" rel="noopener">${esc(l.name || l.email)}</a>` : esc(l.name || l.email)}<div class="em">${esc(l.email)}</div></td>
       <td class="${l.hubspot === 'Offline Sources' ? 'off' : ''}">${esc(l.hubspot || '—')}<div class="em">${esc(l.hubspotDetail)}</div></td>
       <td>${esc(l.real.channel)}${l.platform ? ` · ${esc(l.platform)}` : ''} ${basis(l.real.basis)}<div class="em">${esc(l.real.detail || '')}</div></td>
       <td>${esc(l.market || 'Unknown')}</td>
       <td class="em">${l.site?.touch ? esc([l.site.touch.landing && l.site.touch.landing.replace(/^https?:\/\//, ''), l.site.touch.referrer && `from ${l.site.touch.referrer.replace(/^https?:\/\//, '')}`].filter(Boolean).join(' · ')) : ''}</td>
-      <td class="em">${esc(l.howFound)}</td><td>${esc(l.quiz)}</td><td>${esc(l.app ? `${l.app}${l.program ? ` · ${l.program}` : ''}` : '')}</td></tr>`).join('')}</tbody></table>`;
+      <td class="em">${esc(l.howFound)}</td><td>${esc(l.quiz)}</td><td>${esc(l.app ? `${l.app}${l.program ? ` · ${l.program}` : ''}` : '')}</td>
+      <td>${l.deal ? `<span class="chip ${l.deal === 'sale' ? 'b-site' : 'b-hubspot'}">${l.deal === 'sale' ? 'Sale' : 'Opportunity'}</span><div class="em">${esc([l.dealName, l.dealAt && new Date(l.dealAt).toLocaleDateString()].filter(Boolean).join(' · '))}</div>` : ''}</td></tr>`).join('')}</tbody></table>`;
   const pages = Math.ceil(view.length / PAGE);
   $('#pager').innerHTML = pages > 1 ? `<button class="preset" id="prev"${S.page ? '' : ' disabled'}>← Newer</button><span>Page ${S.page + 1} of ${pages}</span><button class="preset" id="next"${S.page + 1 < pages ? '' : ' disabled'}>Older →</button>` : '';
   $('#prev')?.addEventListener('click', () => { S.page--; render(); });
   $('#next')?.addEventListener('click', () => { S.page++; render(); });
   $('#csv').onclick = () => {
-    const cols = ['created', 'email', 'name', 'brand', 'hubspot', 'hubspotDetail', 'realChannel', 'realDetail', 'basis', 'platform', 'market', 'firstSource', 'firstMedium', 'firstCampaign', 'firstLanding', 'firstReferrer', 'howFound', 'quiz', 'app', 'program'];
+    const cols = ['created', 'email', 'name', 'brand', 'hubspot', 'hubspotDetail', 'realChannel', 'realDetail', 'basis', 'platform', 'market', 'firstSource', 'firstMedium', 'firstCampaign', 'firstLanding', 'firstReferrer', 'howFound', 'quiz', 'app', 'program', 'deal', 'dealDate', 'dealName'];
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = view.map((l) => [l.created, l.email, l.name, l.brand, l.hubspot, l.hubspotDetail, l.real.channel, l.real.detail, l.real.basis, l.platform, l.market, l.site?.source, l.site?.medium, l.site?.campaign, l.site?.touch?.landing, l.site?.touch?.referrer, l.howFound, l.quiz, l.app, l.program].map(q).join(','));
+    const lines = view.map((l) => [l.created, l.email, l.name, l.brand, l.hubspot, l.hubspotDetail, l.real.channel, l.real.detail, l.real.basis, l.platform, l.market, l.site?.source, l.site?.medium, l.site?.campaign, l.site?.touch?.landing, l.site?.touch?.referrer, l.howFound, l.quiz, l.app, l.program, l.deal === 'sale' ? 'sale' : l.deal === 'opp' ? 'opportunity' : '', l.dealAt, l.dealName].map(q).join(','));
     const blob = new Blob([[cols.join(','), ...lines].join('\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `lead-sources-${d.range.from}-${d.range.to}.csv`; a.click();
   };

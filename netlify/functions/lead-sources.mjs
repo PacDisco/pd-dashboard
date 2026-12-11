@@ -11,10 +11,14 @@
 //      applications .attribution — UTMs, ad click ids, landing page, referrer)
 //      and the pd_first_* / pd_last_* properties it writes to the contact
 //   3. what the lead did next (quiz result, application started / complete / paid)
+//   4. whether they became an opportunity or a sale: the HubSpot deals where
+//      they are the Student, with the same stages and exclusions as Marketing
+//      Performance (sales-funnel-data.mjs). Checked up to today, whenever the
+//      lead came in.
 // and picks the best "real source" with realSource() from attribution-kit.mjs.
 //
 // Routes:
-//   GET  ?from=YYYY-MM-DD&to=YYYY-MM-DD   → { leads, truncated, range }
+//   GET  ?from=YYYY-MM-DD&to=YYYY-MM-DD   → { leads, truncated, range, dealsError? }
 //   POST { action: "setup" }              create the pd_* contact properties in HubSpot
 //
 // Env: HUBSPOT_TOKEN (crm.objects.contacts.read; crm.schemas.contacts.write for
@@ -23,7 +27,7 @@
 import { neon } from "@neondatabase/serverless";
 import { requireDashboard, json } from "./_shared/apply-form-access.mjs";
 import { realSource, classify, ATTRIBUTION_PROPERTIES, HUBSPOT_SOURCE_LABELS } from "../../lead-sources/attribution-kit.mjs";
-import { recoverOffline } from "./sales-funnel-data.mjs";
+import { recoverOffline, STAGES, isExcluded, earliestStageDate } from "./sales-funnel-data.mjs";
 import { marketOf, platformOf } from "./_shared/market-attribution.mjs";
 
 export const SLUG = "lead-sources";
@@ -103,6 +107,72 @@ async function contactsByEmail(emails) {
     out.push(...(data.results || []));
   }
   return out;
+}
+
+const DEAL_PROPS = ["dealname", "pd_program", ...[...STAGES.af, ...STAGES.dp, ...STAGES.cw].map((s) => `hs_v2_date_entered_${s}`)];
+
+// Deals that reached Opportunity (an "af" stage) or a sale (Deposit Paid, or
+// Closed Won without it) between the start of the range and today. A lead's
+// deal can't come before the lead, so this catches every deal for them.
+async function dealsSince(start) {
+  const value = new Date(start).toISOString(); const highValue = new Date().toISOString();
+  const byId = new Map();
+  for (const ids of [STAGES.af, STAGES.dp, STAGES.cw]) {
+    let after;
+    for (let page = 0; page < 30; page += 1) {
+      const data = await hs("/crm/v3/objects/deals/search", {
+        method: "POST",
+        body: { filterGroups: ids.map((sid) => ({ filters: [{ propertyName: `hs_v2_date_entered_${sid}`, operator: "BETWEEN", value, highValue }] })), properties: DEAL_PROPS, limit: 100, ...(after ? { after } : {}) },
+      });
+      for (const r of data.results || []) byId.set(String(r.id), r);
+      after = data.paging?.next?.after;
+      if (!after) break;
+    }
+  }
+  return [...byId.values()].filter((d) => !isExcluded(d));
+}
+
+// The contact each deal belongs to: the one labelled Student, else the first
+// associated contact — so a parent on the deal doesn't get the sale.
+async function dealStudents(dealIds) {
+  const map = new Map();
+  for (let i = 0; i < dealIds.length; i += 100) {
+    const data = await hs("/crm/v4/associations/deals/contacts/batch/read", { method: "POST", body: { inputs: dealIds.slice(i, i + 100).map((id) => ({ id })) } });
+    for (const row of data.results || []) {
+      const tos = row.to || [];
+      const student = tos.find((t) => (t.associationTypes || []).some((a) => /student/i.test(a.label || "")));
+      const chosen = student || tos[0];
+      if (row.from?.id && chosen) map.set(String(row.from.id), String(chosen.toObjectId));
+    }
+  }
+  return map;
+}
+
+/** Pure: each contact's furthest deal outcome — { stage: "sale" | "opp", at, name }. */
+export function dealOutcomes(deals, studentByDeal) {
+  const rank = { opp: 1, sale: 2 };
+  const out = new Map();
+  for (const d of deals) {
+    const cid = studentByDeal.get(String(d.id));
+    if (!cid) continue;
+    const saleAt = earliestStageDate(d, STAGES.dp) || earliestStageDate(d, STAGES.cw);
+    const oppAt = earliestStageDate(d, STAGES.af);
+    const stage = saleAt ? "sale" : oppAt ? "opp" : null;
+    if (!stage) continue;
+    const entry = { stage, at: saleAt || oppAt, name: d.properties?.pd_program || d.properties?.dealname || "" };
+    const prev = out.get(cid);
+    if (!prev || rank[stage] > rank[prev.stage] || (rank[stage] === rank[prev.stage] && entry.at < prev.at)) out.set(cid, entry);
+  }
+  return out;
+}
+
+/** Pure: put each lead's deal outcome on the lead (deal: "sale" | "opp" | ""). */
+export function attachOutcomes(leads, outcomes) {
+  for (const l of leads) {
+    const o = l.id ? outcomes.get(String(l.id)) : null;
+    l.deal = o?.stage || ""; l.dealAt = o?.at || null; l.dealName = o?.name || "";
+  }
+  return leads;
 }
 
 async function siteRecords(start, end) {
@@ -220,12 +290,19 @@ export default async (req, context, deps = {}) => {
     }
     const url = new URL(req.url);
     const range = parseRange(url);
+    const dealsPromise = dealsSince(range.start).then(async (deals) => dealOutcomes(deals, await dealStudents(deals.map((d) => String(d.id)))));
+    dealsPromise.catch(() => {});
     const [{ contacts, truncated }, siteRows] = await Promise.all([contactsCreated(range.start, range.end), siteRecords(range.start, range.end)]);
     const known = new Set(contacts.map((c) => String(c.properties?.email || "").toLowerCase()));
     const missing = [...new Set([...siteRows.quizzes, ...siteRows.apps].map((r) => r.email))].filter((e) => e && !known.has(e));
     const extra = missing.length ? await contactsByEmail(missing) : [];
     const leads = buildLeads([...contacts, ...extra], siteRows, { start: range.start, end: range.end });
-    return json({ range: { from: range.from, to: range.to }, truncated, leads, generatedAt: new Date().toISOString() });
+    // Opportunities and sales are extra: if HubSpot's deal lookup fails, still
+    // show the leads and say the deal columns are missing.
+    let dealsError = null;
+    try { attachOutcomes(leads, await dealsPromise); }
+    catch (err) { console.error("[lead-sources] deals", err); dealsError = err.message || "Deal lookup failed"; attachOutcomes(leads, new Map()); }
+    return json({ range: { from: range.from, to: range.to }, truncated, leads, ...(dealsError ? { dealsError } : {}), generatedAt: new Date().toISOString() });
   } catch (err) {
     console.error("[lead-sources]", err);
     return json({ error: err.message || "Server error" }, err.status && err.status < 500 ? err.status : 500);

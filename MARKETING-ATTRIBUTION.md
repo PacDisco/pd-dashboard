@@ -27,7 +27,14 @@
 
 ## Lead Sources
 
-- A **Markets** card: leads, quiz, applied, complete and fee paid by country. Click a market to filter the campaign table and the lead list.
-- Each lead shows its market, and its platform if it came from a paid channel. Both are in the CSV too.
+- **From lead to sale.** The Channel funnel, Markets and Campaigns tables all run leads → quiz → applied → complete → fee paid → **opportunities → sales**, plus lead-to-sale conversion. There's also a Sales KPI tile.
+  - A lead's opportunity or sale is a HubSpot deal where they're the **Student** contact (or the only contact on the deal). Stages and exclusions are the same as Marketing Performance: an opportunity is a deal that entered an application-fee stage, and a sale is one that reached Deposit Paid, or Closed Won without Deposit Paid.
+  - Opportunities include sales, so each column is a subset of the one before it.
+  - It's checked **up to today**, whatever the date range. A lead from March who paid a deposit in November counts as a sale for March's leads. So recent ranges show few sales because those leads haven't had time to buy yet. Judge short ranges on fee paid and quarters on sales.
+  - This is why the numbers differ from Marketing Performance, which counts each sale in the month it happened.
+  - Campaigns with sales are listed first, so you can see which ads produced enrolments, not just leads.
+  - If HubSpot's deal lookup fails, the page still loads and shows a warning that the opportunity and sale columns are empty.
+- A **Markets** card: the same funnel by country. Click a market to filter the campaign table and the lead list.
+- Each lead shows its market, its platform if it came from a paid channel, and its deal (Sale or Opportunity, the program, and the date). All of these are in the CSV too.
 
-Tests: `npm run test:market`, and `test/marketing-performance.smoke.mjs` (browser).
+Tests: `npm run test:market` (includes `test/lead-sources-deals.test.mjs`), and `test/marketing-performance.smoke.mjs` (browser).

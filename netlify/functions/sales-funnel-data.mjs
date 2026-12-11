@@ -48,7 +48,7 @@ const JOTFORM_API_KEY = process.env.JOTFORM_API_KEY;
 const JOTFORM_APP_FORM_IDS = (process.env.JOTFORM_APP_FORM_IDS || "240277257210046")
   .split(",").map((x) => x.trim()).filter(Boolean);
 
-const STAGES = {
+export const STAGES = {
   af: ["143518986", "143518993", "143476012", "143502767", "1015966368"],
   dp: ["143518989", "143518996", "143476015", "143502770", "1015966371"],
   cw: ["143518991", "143518998", "143476017", "143502772", "1015966373"],
@@ -226,7 +226,7 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-function isExcluded(deal) {
+export function isExcluded(deal) {
   const props = deal.properties || {};
   const name = props.dealname;
   if (!name) return true;
@@ -330,7 +330,7 @@ async function searchStageEntries(stageIds, startISO, endISO) {
   return all;
 }
 
-function earliestStageDate(deal, stageIds) {
+export function earliestStageDate(deal, stageIds) {
   let earliest = null;
   for (const sid of stageIds) {
     const d = deal.properties?.[`hs_v2_date_entered_${sid}`];
