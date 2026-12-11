@@ -9,12 +9,17 @@
  * state and the user can click the Refresh button.
  */
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 import { getStore } from "@netlify/blobs";
 
 const STORE_NAME = "pd-dashboard";
 const BLOB_KEY = "snapshot";
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "contacts");
+  if (guard instanceof Response) return guard;
+
   try {
     const store = getStore(STORE_NAME);
     const payload = await store.get(BLOB_KEY, { type: "json" });
@@ -39,7 +44,7 @@ export default async (req) => {
       headers: {
         "content-type": "application/json",
         // Browsers revalidate every minute; Netlify CDN can hold briefly.
-        "cache-control": "public, max-age=60, s-maxage=60, stale-while-revalidate=600"
+        "cache-control": "private, max-age=60"
       }
     });
   } catch (err) {

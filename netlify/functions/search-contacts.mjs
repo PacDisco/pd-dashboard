@@ -19,6 +19,7 @@
  * Env required: HUBSPOT_TOKEN (Private App with crm.objects.contacts.read).
  */
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 import { getStore } from "@netlify/blobs";
 
 const PORTAL_ID = 3855728;
@@ -262,6 +263,10 @@ function normalize(contact, owners) {
 // ---- Handler --------------------------------------------------------------
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "search-contacts");
+  if (guard instanceof Response) return guard;
+
   const started = Date.now();
   try {
     if (req.method !== "POST") {

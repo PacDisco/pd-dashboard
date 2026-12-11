@@ -18,6 +18,7 @@
  * 100 emails per request (HubSpot's max). Token is HUBSPOT_TOKEN env var.
  */
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 const HUBSPOT_API   = "https://api.hubapi.com";
 const BATCH_SIZE    = 100;
 const PROPERTIES    = ["email", "firstname", "lastname", "lifecyclestage", "hs_lead_status"];
@@ -28,6 +29,10 @@ const json = (status, body) => new Response(JSON.stringify(body), {
 });
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "contact-lookup");
+  if (guard instanceof Response) return guard;
+
   if (req.method !== "POST") return json(405, { error: "POST only" });
 
   const token = process.env.HUBSPOT_TOKEN;

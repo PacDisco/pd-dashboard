@@ -6,9 +6,14 @@
 //
 // URL: /.netlify/functions/hot-leads
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 import { getStore } from "@netlify/blobs";
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "hot-leads");
+  if (guard instanceof Response) return guard;
+
   const url = new URL(req.url);
   const includeExcluded = url.searchParams.get("include_excluded") === "true";
   const store = getStore({ name: "hot-leads", consistency: "strong" });
@@ -30,7 +35,7 @@ export default async (req) => {
         exclusionCount: Object.keys(exclMap).length,
         message: "No feed yet — run the refresh function once to populate.",
       }),
-      { status: 200, headers: { "content-type": "application/json", "cache-control": "public, max-age=30" } },
+      { status: 200, headers: { "content-type": "application/json", "cache-control": "private, max-age=30" } },
     );
   }
 
@@ -107,7 +112,7 @@ export default async (req) => {
     headers: {
       "content-type": "application/json",
       // Short cache so flags appear quickly but we don't hammer Blobs.
-      "cache-control": "public, max-age=30",
+      "cache-control": "private, max-age=30",
     },
   });
 };

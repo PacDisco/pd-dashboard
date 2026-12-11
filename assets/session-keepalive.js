@@ -11,7 +11,8 @@
  *   - loads the Identity widget (no UI) and renews the token ~15 minutes before
  *     it expires, and whenever the tab becomes visible again (laptop sleep);
  *   - writes the fresh token to the `nf_jwt` cookie;
- *   - if an /api/ call still comes back 401, renews once and retries it.
+ *   - if an /api/ or /.netlify/functions/ call still comes back 401, renews
+ *     once and retries it.
  *
  * The long-lived part of the login (the refresh token) is kept by the widget in
  * this browser until the person signs out, as it always was.
@@ -95,7 +96,8 @@
   var origFetch = window.fetch;
   window.fetch = function (input, init) {
     var url = typeof input === "string" ? input : (input && input.url) || "";
-    var isApi = url.indexOf("/api/") === 0 || url.indexOf(location.origin + "/api/") === 0;
+    var path = url.indexOf(location.origin) === 0 ? url.slice(location.origin.length) : url;
+    var isApi = path.indexOf("/api/") === 0 || path.indexOf("/.netlify/functions/") === 0;
     return origFetch.apply(this, arguments).then(function (res) {
       if (!isApi || res.status !== 401 || (init && init.__pdRetried)) return res;
       return renew().then(function (token) {

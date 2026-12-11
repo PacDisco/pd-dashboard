@@ -16,6 +16,7 @@
 // Note: Stripe's `created` filter uses Unix seconds. The UI sends ISO dates and
 // this function converts them.
 
+import { guardEvent } from "./_shared/api-guard.mjs";
 const STRIPE_API = "https://api.stripe.com/v1";
 
 function send(status, body, extraHeaders = {}) {
@@ -244,6 +245,10 @@ async function handleSearch(params, key) {
 }
 
 export const handler = async (event) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardEvent(event, "stripe");
+  if (!guard.user) return guard;
+
   if (event.httpMethod !== "GET") return send(405, { error: "Method not allowed" });
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) {

@@ -15,6 +15,12 @@ const https = require("https");
 const ALLOWED_PATH_PREFIXES = ["/form/", "/submission/"];
 
 exports.handler = async (event) => {
+  // Login + dashboard access (see _shared/api-guard.mjs). This proxy returns
+  // form submissions — passports, medical, addresses — so it must never be open.
+  const { guardEvent } = await import("./_shared/api-guard.mjs");
+  const guard = await guardEvent(event, "jotform");
+  if (!guard.user) return guard;
+
   const apiKey = process.env.JOTFORM_API_KEY;
   if (!apiKey) {
     return json(500, { error: "JOTFORM_API_KEY environment variable is not set in Netlify." });
@@ -59,7 +65,7 @@ exports.handler = async (event) => {
       statusCode,
       headers: {
         "Content-Type": "application/json",
-        "Cache-Control": "public, max-age=30"
+        "Cache-Control": "private, max-age=30"
       },
       body: outBody
     };

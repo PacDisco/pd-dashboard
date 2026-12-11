@@ -6,6 +6,7 @@
 //   Deals = only used to count actual pax (via associations to program objects)
 //   Google Sheet = max pax, target pax, est future pax (editable from dashboard)
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 const HUBSPOT_API = 'https://api.hubapi.com';
 const PROGRAM_OBJECT_TYPE = '2-58411705';
 
@@ -325,6 +326,10 @@ function mergeData(hubspotSeasons, sheetSeasons) {
 // ═══════════════════════════════════════════
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "hubspot");
+  if (guard instanceof Response) return guard;
+
   const token = process.env.HUBSPOT_TOKEN;
   if (!token) {
     return new Response(JSON.stringify({ error: 'HUBSPOT_TOKEN environment variable not set' }), {
@@ -368,7 +373,7 @@ export default async (req) => {
       years,
       seasons,
     }), {
-      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'public, max-age=300' },
+      headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'private, max-age=300' },
     });
   } catch (err) {
     return new Response(JSON.stringify({ error: err.message }), {
