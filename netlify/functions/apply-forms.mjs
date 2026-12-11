@@ -24,6 +24,10 @@
 //   POST referral-hubspot-setup        create the pd_referral* properties + "Referred by" association
 //   GET  referral-links                → { settings, defaults, codes, referrals, totals }  (personal referral links)
 //   GET  referral-activity ?days=30&kind=&code=  → { totals, sources, people, events }  what referrers have been doing
+//   GET  referral-pages                → { pending, custom }  referrers' own invite pages (changes to approve, pages in use)
+//   POST referral-page-review { code, decision: approve|reject, note }  via pd-apply (emails the referrer)
+//   POST referral-page-reset  { code }     back to the standard page, via pd-apply
+//   POST referral-page-lock   { code, locked }  stop / allow one person editing their page
 //   POST referral-links-settings { settings }          reward amounts + wording (publish role)
 //   POST referral-code-create { email, first, last, kind, org, commissionType, commissionValue, notes, send }  give someone a link by hand
 //   POST referral-code-update { code, active }         turn a link off / on (admin/admissions)
@@ -195,6 +199,7 @@ export default async (req, context, deps = {}) => {
       if (action === "referrals") return json(await listReferrals(url));
       if (action === "referral-links") return json(await referralLinks(url));
       if (action === "referral-activity") return json(await referralActivity(url));
+      if (action === "referral-pages") return json(await referralPages());
       if (action === "email-metrics") return await applyGet("email-metrics", { since: url.searchParams.get("since") || "", until: url.searchParams.get("until") || "" });
       if (action === "email-history") return await applyGet("email-history", { id: url.searchParams.get("id") || "" });
       if (action === "terms") return json(await termsGet());
@@ -222,6 +227,9 @@ export default async (req, context, deps = {}) => {
       case "referral-material-upload": return await referralMaterialUpload(body, user);
       case "referral-material-delete": return await referralMaterialDelete(body, user);
       case "referral-material-order": return await referralMaterialOrder(body, user);
+      case "referral-page-review": return await referralLinkService("page-review", { code: body.code, decision: body.decision, note: body.note || "", by: user.actor || user.email }, user);
+      case "referral-page-reset": return await referralLinkService("page-reset", { code: body.code, by: user.actor || user.email }, user);
+      case "referral-page-lock": return await referralPageLock(body, user);
       case "referral-email-preview": return await referralLinkService("email-preview", emailDraft(body), user);
       case "referral-email-test": return await referralLinkService("email-test", { ...emailDraft(body), to: user.email }, user);
       case "referral-email-send": return await referralLinkService("email-send", { ...emailDraft(body), by: user.actor || user.email }, user);
@@ -755,7 +763,7 @@ export async function referralLinks(url) {
             coalesce(sum(reward_amount) FILTER (WHERE reward_status = 'paid'), 0)::float AS paid_amount
        FROM referrals WHERE source = 'link'`))[0];
   return { settings: mergeLinkSettings(saved?.settings || {}), saved: saved?.settings || {}, updatedAt: saved?.updated_at || null, updatedBy: saved?.updated_by || null,
-    defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes, referrals, totals, applySite: applySite(), materials: await listMaterials(), emails: await listEmails() };
+    defaults: LINK_DEFAULTS, kindDefaults: LINK_KIND_DEFAULTS, codes, referrals, totals, applySite: applySite(), materials: await listMaterials(), emails: await listEmails(), pagesPending: await pagesPending() };
 }
 
 export async function referralLinksSettings(body, user) {
@@ -925,6 +933,37 @@ export async function referralActivity(url) {
   }
 }
 const KINDS_OK = ["student", "parent", "agent", "instructor"];
+
+// ── referrers' own invite pages (referral_profiles, edited on pd-apply /referrals) ──
+
+async function pagesPending() {
+  try { return (await db().query(`SELECT count(*)::int AS n FROM referral_profiles WHERE status = 'pending'`))[0].n; }
+  catch { return 0; }
+}
+
+export async function referralPages() {
+  try {
+    const rows = await db().query(
+      `SELECT p.code, p.live, p.pending, p.status, p.submitted_at, p.review_note, p.reviewed_by, p.reviewed_at, p.locked, p.updated_at,
+              c.first_name, c.last_name, c.email, c.referrer_kind, c.org_name, c.active
+         FROM referral_profiles p JOIN referral_codes c ON c.code = p.code
+        WHERE p.status <> 'none' OR p.live <> '{}'::jsonb OR p.locked
+        ORDER BY (p.status = 'pending') DESC, p.submitted_at DESC NULLS LAST, p.updated_at DESC LIMIT 500`);
+    return { pending: rows.filter((r) => r.status === "pending"), others: rows.filter((r) => r.status !== "pending"), applySite: applySite() };
+  } catch (err) {
+    if (/referral_profiles/.test(err.message)) return { warning: "Run the latest MIGRATION-referral-links.sql in Neon to turn on personal invite pages.", pending: [], others: [] };
+    throw err;
+  }
+}
+
+export async function referralPageLock(body, user) {
+  if (!canDecide(user)) return json({ error: "This needs the admin or admissions role." }, 403);
+  const code = cleanCode(body.code);
+  const rows = await db().query(
+    `INSERT INTO referral_profiles (code, locked, updated_at) SELECT code, $2, now() FROM referral_codes WHERE code = $1
+     ON CONFLICT (code) DO UPDATE SET locked = $2, updated_at = now() RETURNING code, locked`, [code, !!body.locked]);
+  return rows[0] ? json({ ok: true, ...rows[0] }) : json({ error: "Unknown code." }, 404);
+}
 
 const emailDraft = (b) => ({ subject: String(b.subject || ""), body: String(b.body || ""), kinds: Array.isArray(b.kinds) ? b.kinds.map(String) : [] });
 

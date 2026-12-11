@@ -53,6 +53,10 @@ const fakeApply = http.createServer(async (req, res) => {
     ? { count: 2, byKind: { agent: 2 }, sample: { to: 'heleen@agency.nl', name: 'Heleen Visser', subject: body.subject.replace('{first_name}', 'Heleen'), html: '<p>Hi Heleen,</p><p>Your link: https://apply.pacificdiscovery.org/r/heleen-4acf</p>' } }
     : route === 'email-test' ? { ok: true, to: body.to, as: 'heleen@agency.nl' }
     : route === 'email-send' ? { ok: true, mode: 'background', email: { id: '00000000-0000-0000-0000-000000000001' } } : { ok: true };
+  if (route === 'page-review') {
+    if (body.decision === 'approve') await pool.query(`UPDATE referral_profiles SET live = pending, pending = NULL, status = 'none', reviewed_by = $2, reviewed_at = now() WHERE code = $1`, [body.code, body.by]);
+    else await pool.query(`UPDATE referral_profiles SET status = 'rejected', review_note = $2, reviewed_by = $3, reviewed_at = now() WHERE code = $1`, [body.code, body.note, body.by]);
+  }
   if (route === 'email-send') await pool.query(`INSERT INTO referral_emails (subject, body, kinds, status, total, sent, created_by) VALUES ($1, $2, $3, 'sending', 2, 1, 'Jake')`, [body.subject, body.body, body.kinds]);
   res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(out));
 });
@@ -226,6 +230,34 @@ try {
     await page.click('[data-sort=quiet]');
     await page.waitForSelector('#lbody .feed');
     assert.equal(await page.locator('#lbody tr[data-code=sam-k7q2]').count(), 0, 'Sam is not quiet');
+  });
+  await t('page changes: compare now vs proposed, approve, send back, stop editing', async () => {
+    await pool.query('TRUNCATE referral_profiles');
+    const heleen = (await pool.query(`SELECT code FROM referral_codes WHERE email = 'heleen@agency.nl'`)).rows[0].code;
+    await pool.query(`INSERT INTO referral_profiles (code, live, pending, status, submitted_at) VALUES
+      ($1, '{"headline":"Heleen recommends Pacific Discovery"}', '{"headline":"Heleen van Weg-Wijs raadt Pacific Discovery aan","text":"Hallo! Wij begeleiden al jaren Nederlandse studenten.","whatsapp":"+31 6 1234 5678"}', 'pending', now() - interval '20 minutes'),
+      ('sam-k7q2', '{}', '{"text":"Ask me anything about Patagonia!"}', 'pending', now() - interval '1 hour')`, [heleen]);
+    await page.reload(); // fresh counts
+    await page.waitForSelector('[data-view=pages]');
+    assert.match(await page.locator('[data-view=pages]').textContent(), /Page changes \(2\)/);
+    await page.click('[data-view=pages]');
+    await page.waitForSelector('.pg-card');
+    const card = page.locator(`.pg-card[data-code="${heleen}"]`);
+    assert.match(await card.textContent(), /HeadlineHeleen recommends Pacific DiscoveryHeleen van Weg-Wijs raadt/);
+    assert.match(await card.textContent(), /WhatsAppnone\+31 6 1234 5678/);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/pages-1-approve.png`, fullPage: true });
+    await card.locator('[data-approve]').click();
+    await page.waitForFunction((c) => !document.querySelector(`.pg-card[data-code="${c}"]`) && document.querySelector('#lbody'), heleen);
+    assert.equal((await pool.query(`SELECT live->>'headline' h FROM referral_profiles WHERE code = $1`, [heleen])).rows[0].h, 'Heleen van Weg-Wijs raadt Pacific Discovery aan');
+    await page.waitForSelector('.pg-card[data-code="sam-k7q2"] [data-reject]');
+    await page.click('.pg-card[data-code="sam-k7q2"] [data-reject]');
+    await page.fill('#pg-why', 'Please add a sentence about the program.');
+    await page.click('dialog [data-ok]');
+    await page.waitForFunction(() => /Sent back/.test(document.querySelector('#lbody')?.textContent || ''));
+    assert.equal(applyCalls.filter((c) => c.route === 'page-review').at(-1).body.note, 'Please add a sentence about the program.');
+    await page.click(`tr[data-code="${heleen}"] [data-lock]`);
+    await page.waitForFunction((c) => /Editing off/.test(document.querySelector(`tr[data-code="${c}"]`)?.textContent || ''), heleen);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/pages-2-in-use.png`, fullPage: true });
   });
   assert.deepEqual(errors, []);
 } finally { await browser.close(); server.close(); fakeApply.close(); await pool.end(); }

@@ -148,3 +148,31 @@ CREATE TABLE IF NOT EXISTS referral_events (
 );
 CREATE INDEX IF NOT EXISTS referral_events_code_idx ON referral_events (code, created_at DESC);
 CREATE INDEX IF NOT EXISTS referral_events_created_idx ON referral_events (created_at DESC);
+
+-- ── Personal invite pages (Dec 2026): referrers edit their own /r/<code> page ──
+-- `live` is what friends see; `pending` waits for approval in the dashboard
+-- (Referral links → Page changes) when approval is on. Fields: headline, text,
+-- email, phone, whatsapp, website, imageId. The small print stays ours.
+CREATE TABLE IF NOT EXISTS referral_profiles (
+  code          TEXT PRIMARY KEY REFERENCES referral_codes(code) ON DELETE CASCADE,
+  live          JSONB NOT NULL DEFAULT '{}'::jsonb,
+  pending       JSONB,
+  status        TEXT NOT NULL DEFAULT 'none',       -- 'none' | 'pending' | 'rejected'
+  submitted_at  TIMESTAMPTZ,
+  review_note   TEXT,
+  reviewed_by   TEXT,
+  reviewed_at   TIMESTAMPTZ,
+  locked        BOOLEAN NOT NULL DEFAULT false,     -- true = this person can't edit their page
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS referral_profiles_status_idx ON referral_profiles (status);
+-- Logos/photos they upload (small; served by pd-apply at /api/referral-link/image?id=).
+CREATE TABLE IF NOT EXISTS referral_profile_images (
+  id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  code        TEXT NOT NULL,
+  mime        TEXT NOT NULL,
+  bytes       BYTEA NOT NULL,
+  size        INTEGER NOT NULL,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS referral_profile_images_code_idx ON referral_profile_images (code, created_at DESC);

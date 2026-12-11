@@ -419,7 +419,7 @@ async function renderLinks({ reload = true } = {}) {
   }
   const d = L.data; const t = d.totals || {};
   const due = d.referrals.filter((r) => r.reward_status === 'due');
-  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['activity', 'Activity'], ['materials', 'Materials'], ['emails', 'Emails'], ['settings', 'Rewards & wording']];
+  const views = [['due', `Rewards due${due.length ? ` (${due.length})` : ''}`], ['friends', 'Referred friends'], ['people', 'Referrers & links'], ['pages', `Page changes${d.pagesPending ? ` (${d.pagesPending})` : ''}`], ['activity', 'Activity'], ['materials', 'Materials'], ['emails', 'Emails'], ['settings', 'Rewards & wording']];
   $('#app').innerHTML = `<div class="page">
     ${d.warning ? `<div class="notice notice--warn" style="border-radius:10px;margin-bottom:14px">${esc(d.warning)}</div>` : ''}
     <div class="kpis">
@@ -441,6 +441,7 @@ async function renderLinks({ reload = true } = {}) {
   if (L.view === 'materials') return linksMaterials();
   if (L.view === 'emails') return linksEmails();
   if (L.view === 'activity') return linksActivity();
+  if (L.view === 'pages') return linksPages();
   if (L.view === 'people') return linksPeople();
   return linksFriends(L.view === 'due' ? due : d.referrals, L.view === 'due');
 }
@@ -615,7 +616,12 @@ function linksSettings() {
       ${text('inviteBody', 'Invite page: text')}
       ${text('inviteSmallPrint', 'Invite page: small print', 'People they refer see this. Don’t mention the reward or commission here.')}
       ${text('smallPrint', 'Their page: small print')}
-      ${isStudent ? `<h3 style="margin:16px 0 8px;font-size:15px">Emails (all types)</h3>
+      ${isStudent ? `<h3 style="margin:16px 0 8px;font-size:15px">Their own invite page (all types)</h3>
+      <div class="field"><span class="lbl" style="font-weight:600;font-size:13px">Who can change their invite page</span>
+        <div style="display:flex;gap:14px;flex-wrap:wrap">${KINDS.map((k) => `<label class="check" style="margin:0"><input type="checkbox" data-pk="${k}" ${(d.settings.profileKinds || []).includes(k) ? 'checked' : ''}><span>${esc(KIND_LABELS[k])}</span></label>`).join('')}</div>
+        <span class="help">They can change the headline and text (in any language), add a logo or photo and their contact details. The small print stays yours.</span></div>
+      <label class="check"><input type="checkbox" data-g="profileApproval" ${d.settings.profileApproval ? 'checked' : ''}><span><strong>Changes need approval</strong> (Page changes). Off: changes go live straight away; you still see them in Activity.</span></label>
+      <h3 style="margin:16px 0 8px;font-size:15px">Emails (all types)</h3>
       <div class="field"><label for="ls-notifyEmails">Send referral alerts to</label><input type="text" id="ls-notifyEmails" data-g="notifyEmails" value="${esc(L.form.notifyEmails ?? '')}" placeholder="admissions@pacificdiscovery.org"><span class="help">Comma separated. Empty: the admissions alert address.</span></div>
       <label class="check"><input type="checkbox" data-g="emailReferrerOnEnrol" ${d.settings.emailReferrerOnEnrol ? 'checked' : ''}><span>Email the referrer when someone they referred has paid in full</span></label>` : ''}
       <div class="acts">${editable ? '<button class="btn btn--primary" type="button" id="ls-save">Save</button>' : '<span class="help">Only a publisher (admin or admissions lead) can change these.</span>'}<span class="help" id="ls-err" style="color:var(--bad)"></span></div></div>
@@ -623,6 +629,10 @@ function linksSettings() {
       <p class="help">Open a real invite page from <em>Referrers &amp; links</em>; add <code>?preview=1</code> so your visit isn't counted.</p></div></div></div>`;
   $$('[data-kind]').forEach((b) => b.onclick = () => { L.kind = b.dataset.kind; linksSettings(); });
   const inputs = $$('#lbody [data-k], #lbody [data-g]');
+  $$('#lbody [data-pk]').forEach((el) => {
+    if (!editable) el.disabled = true;
+    el.addEventListener('change', () => { L.form.profileKinds = $$('#lbody [data-pk]:checked').map((c) => c.dataset.pk); });
+  });
   inputs.forEach((el) => { if (!editable) el.disabled = true; });
   const preview = () => {
     inputs.forEach((el) => {
@@ -858,10 +868,12 @@ function eventText(e) {
     case 'reward_paid': return `was paid ${usd(d.amount || 0)}${d.by ? ` <span class="em">by ${esc(d.by)}</span>` : ''}`;
     case 'email': return `was emailed “${esc(d.subject || '')}”`;
     case 'unsubscribe': return 'unsubscribed from referral emails';
+    case 'page': return { submitted: 'sent invite page changes for approval', published: 'updated their invite page', approved: `’s invite page changes were approved${d.by ? ` <span class="em">by ${esc(d.by)}</span>` : ''}`,
+      rejected: `’s invite page changes were sent back${d.by ? ` <span class="em">by ${esc(d.by)}</span>` : ''}`, withdrawn: 'withdrew their invite page changes', reset: `’s invite page was reset to standard${d.by ? ` <span class="em">by ${esc(d.by)}</span>` : ''}` }[d.action] || 'changed their invite page';
     default: return esc(e.type);
   }
 }
-const EVENT_ICON = { joined: '✦', signin: '→', visit: '◉', share: '↗', download: '↓', qr: '▦', referred: '★', stage: '▲', reward_due: '$', reward_paid: '✓', email: '✉', unsubscribe: '×' };
+const EVENT_ICON = { page: '✎', joined: '✦', signin: '→', visit: '◉', share: '↗', download: '↓', qr: '▦', referred: '★', stage: '▲', reward_due: '$', reward_paid: '✓', email: '✉', unsubscribe: '×' };
 const ago = (d) => {
   if (!d) return 'never';
   const s = (Date.now() - new Date(d).getTime()) / 1000;
@@ -942,6 +954,57 @@ async function referrerTimeline(code, name) {
       <div class="acts"><button class="btn" data-x>Close</button></div>`;
     dlg.querySelector('[data-x]').onclick = () => dlg.close();
   } catch (err) { dlg.querySelector('.dlg-body').innerHTML = `<p class="notice notice--bad">${esc(err.message)}</p>`; }
+}
+
+// ── referrers' own invite pages: approve changes, reset, lock ─────────────────
+const PAGE_FIELDS = [['headline', 'Headline'], ['text', 'Text'], ['imageId', 'Logo or photo'], ['email', 'Email'], ['whatsapp', 'WhatsApp'], ['phone', 'Phone'], ['website', 'Website']];
+
+async function linksPages() {
+  $('#lbody').innerHTML = '<div class="loading">Loading…</div>';
+  let d;
+  try { d = await api('GET', { action: 'referral-pages' }); } catch (err) { $('#lbody').innerHTML = `<div class="notice notice--bad">${esc(err.message)}</div>`; return; }
+  if (d.warning) { $('#lbody').innerHTML = `<div class="notice notice--warn" style="border-radius:10px">${esc(d.warning)}</div>`; return; }
+  const site = d.applySite || 'https://apply.pacificdiscovery.org';
+  const img = (id) => (id ? `<img src="${esc(site)}/api/referral-link/image?id=${esc(id)}" alt="" style="width:64px;height:64px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff;padding:3px">` : '<span class="em">none</span>');
+  const val = (p, k) => (k === 'imageId' ? img(p?.[k]) : p?.[k] ? `<span style="white-space:pre-wrap">${esc(p[k])}</span>` : `<span class="em">${k === 'headline' || k === 'text' ? 'standard' : 'none'}</span>`);
+  const can = canDecide();
+  const who = (r) => `<div class="nm">${esc(full(r.first_name, r.last_name) || r.email)} ${kindChip(r.referrer_kind)}</div><div class="em">${esc(r.org_name || r.email)} · <span class="code">${esc(r.code)}</span> · <a href="${esc(site)}/r/${esc(r.code)}?preview=1" target="_blank" rel="noopener">see their page ↗</a></div>`;
+  $('#lbody').innerHTML = `
+    <div class="panel"><h2 class="serif">Changes to approve</h2>
+      <p class="sub">Referrers who can edit their invite page (Rewards &amp; wording → Their own invite page) send changes here. Their page stays as it was until you approve. Approving or sending back emails them.</p>
+      ${d.pending.length ? d.pending.map((r) => {
+        const changed = PAGE_FIELDS.filter(([k]) => (r.live?.[k] || '') !== (r.pending?.[k] || ''));
+        return `<div class="pg-card" data-code="${esc(r.code)}">${who(r)}<div class="em">Sent ${ago(r.submitted_at)}</div>
+          <table class="grid" style="margin-top:8px"><thead><tr><th style="width:120px"></th><th>Now</th><th>Proposed</th></tr></thead><tbody>
+          ${changed.map(([k, l]) => `<tr><td><strong>${esc(l)}</strong></td><td>${val(r.live, k)}</td><td style="background:#f3fbef">${val(r.pending, k)}</td></tr>`).join('')}
+          </tbody></table>
+          ${can ? '<div class="acts" style="justify-content:flex-start"><button class="btn btn--primary btn--sm" data-approve>Approve</button><button class="btn btn--sm" data-reject>Send back…</button></div>' : ''}</div>`;
+      }).join('') : '<p class="em">Nothing waiting.</p>'}</div>
+    <div class="panel" style="margin-top:14px"><h2 class="serif">Personal pages in use</h2>
+      ${d.others.length ? `<div style="overflow-x:auto"><table class="grid"><thead><tr><th>Referrer</th><th>What they've changed</th><th>Status</th><th></th></tr></thead><tbody>
+      ${d.others.map((r) => `<tr data-code="${esc(r.code)}"><td>${who(r)}</td>
+        <td>${PAGE_FIELDS.filter(([k]) => r.live?.[k]).map(([, l]) => esc(l)).join(', ') || '<span class="em">nothing (standard page)</span>'}</td>
+        <td>${r.status === 'rejected' ? `<span class="chip chip--bad" title="${esc(r.review_note || '')}">Sent back</span>` : ''}${r.locked ? ' <span class="chip chip--draft">Editing off</span>' : ''}${r.reviewed_at ? `<div class="em">${esc(r.reviewed_by || '')} ${ago(r.reviewed_at)}</div>` : ''}</td>
+        <td style="white-space:nowrap">${can ? `${Object.keys(r.live || {}).length ? '<button class="btn btn--sm" data-reset>Reset to standard</button> ' : ''}<button class="btn btn--sm" data-lock>${r.locked ? 'Allow editing' : 'Stop editing'}</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="em">No one has changed their page yet.</p>'}</div>`;
+  const all = [...d.pending, ...d.others];
+  const act = async (payload, msg) => { try { await api('POST', {}, payload); toast(msg); renderLinks(); } catch (err) { toast(esc(err.message), 7000); } };
+  $$('#lbody [data-code]').forEach((el) => {
+    const r = all.find((x) => x.code === el.dataset.code);
+    el.querySelector('[data-approve]')?.addEventListener('click', () => act({ action: 'referral-page-review', code: r.code, decision: 'approve' }, 'Approved. Their page is live.'));
+    el.querySelector('[data-reject]')?.addEventListener('click', () => {
+      const dlg = openDialog(`<div class="dlg-head"><h2 class="serif">Send back to ${esc(full(r.first_name, r.last_name))}</h2></div><div class="dlg-body">
+        <div class="field"><label for="pg-why">What needs changing? <span class="help">(they get this by email)</span></label><textarea id="pg-why" rows="4" placeholder="e.g. Please don't mention prices; our team confirms those."></textarea></div>
+        <div class="acts"><button class="btn" data-x>Cancel</button><button class="btn btn--primary" data-ok>Send back</button></div></div>`);
+      dlg.querySelector('[data-x]').onclick = () => dlg.close();
+      dlg.querySelector('[data-ok]').onclick = async () => { const note = dlg.querySelector('#pg-why').value.trim(); if (!note) return toast('Say what needs changing.'); dlg.close(); act({ action: 'referral-page-review', code: r.code, decision: 'reject', note }, 'Sent back.'); };
+    });
+    el.querySelector('[data-reset]')?.addEventListener('click', async () => {
+      if (!(await confirmDialog('Reset to the standard page?', `${full(r.first_name, r.last_name)}'s headline, text, logo and contact details are removed from their invite page.`, 'Reset'))) return;
+      act({ action: 'referral-page-reset', code: r.code }, 'Reset.');
+    });
+    el.querySelector('[data-lock]')?.addEventListener('click', () => act({ action: 'referral-page-lock', code: r.code, locked: !r.locked }, r.locked ? 'They can edit their page again.' : 'Editing turned off for them.'));
+  });
 }
 
 boot();

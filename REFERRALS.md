@@ -141,7 +141,17 @@ Turned-off links are skipped. Every email has an unsubscribe link and a one-clic
 - **Referrers:** each person's last active date and their counts for the period. You can sort by last active, most referrals or most visits, or show **Quiet 60+ days**. Click a row, or **Activity** under Referrers & links, to see that person's full history.
 - **Latest activity:** a feed of everything, e.g. "Sam's link was opened from WhatsApp", "Heleen downloaded 'Agent flyer'", "Sam's referral Mia C. paid in full", "Ana was emailed '…'".
 
-pd-apply writes these to `referral_events`: joined, signin, visit (with source), share, download, qr, referred, stage, reward_due, email and unsubscribe. The dashboard writes reward_paid when you mark a reward paid. Activity starts from the day this is deployed; there's no history from before.
+pd-apply writes these to `referral_events`: joined, signin, visit (with source), share, download, qr, referred, stage, reward_due, email, unsubscribe and page (invite page changes). The dashboard writes reward_paid when you mark a reward paid. Activity starts from the day this is deployed; there's no history from before.
+
+## Referrers' own invite pages
+
+Referrers can rewrite their own invite page (`/r/<code>`) from their referral page, under **Your invite page**. Agents can do this by default. To change who can, go to **Rewards & wording → Their own invite page** and tick the referrer types.
+
+- **What they can change:** the headline and text, in any language (no links allowed in either). They can also add a logo or photo (PNG, JPG or WebP, up to 800 KB) and an email, WhatsApp number, phone number and website. If they add contact details, friends see a "Questions? Ask Heleen at Weg-Wijs" box. The small print stays yours. Their text can use {referrer}, {org} and {discount}. It can't show the reward, even if they type {reward}.
+- **Approval (on by default):** changes go to **Referral links → Page changes**. Their page doesn't change until you approve. Page changes shows each change as Now vs Proposed. **Approve** puts it live. **Send back…** needs a note, and they get it by email. Admissions gets an email for each new submission. If you turn approval off, changes go live straight away and still show in Activity.
+- **Personal pages in use** lists everyone who has changed their page. **Reset to standard** removes all their changes, and **Stop editing** locks one person out.
+
+Images are stored in Neon (`referral_profile_images`) and served from `apply.pacificdiscovery.org/api/referral-link/image?id=…`.
 
 ## Tests
 

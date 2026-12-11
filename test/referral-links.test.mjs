@@ -3,7 +3,7 @@
 // Needs TEST_PG_URL (a Postgres with MIGRATION-apply, -referral and -referral-links applied).
 import assert from 'node:assert/strict';
 import pg from 'pg';
-import { __setSql, __setHubspotFetch, referralActivity, referralMaterialSave, referralMaterialUpload, referralMaterialDelete, referralMaterialOrder, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralCodeEdit, referralReward } from '../netlify/functions/apply-forms.mjs';
+import { __setSql, __setHubspotFetch, referralActivity, referralPages, referralPageLock, referralMaterialSave, referralMaterialUpload, referralMaterialDelete, referralMaterialOrder, referralLinks, referralLinksSettings, referralCodeCreate, referralCodeUpdate, referralCodeEdit, referralReward } from '../netlify/functions/apply-forms.mjs';
 
 const url = process.env.TEST_PG_URL;
 if (!url) { console.log('referral-links: skipped (set TEST_PG_URL)'); process.exit(0); }
@@ -173,6 +173,27 @@ await t('activity: totals, sources, shares, per-referrer counts, last active, on
   assert.ok(agentsOnly.people.every((p) => p.referrer_kind === 'agent'));
   const one = await referralActivity(new URL(`https://x/?days=365&code=${agent}`));
   assert.equal(one.people.length, 1); assert.equal(one.events.length, 8);
+});
+
+await t('invite pages: who can edit + approval in settings; changes to approve; lock', async () => {
+  await pool.query('TRUNCATE referral_profiles');
+  const s1 = await body(await referralLinksSettings({ settings: { profileKinds: ['agent', 'instructor', 'bogus'], profileApproval: false } }, admissions));
+  assert.deepEqual(s1.settings.profileKinds, ['agent', 'instructor']); assert.equal(s1.settings.profileApproval, false);
+  const s2 = await body(await referralLinksSettings({ settings: {} }, admissions));
+  assert.deepEqual(s2.settings.profileKinds, ['agent'], 'default'); assert.equal(s2.settings.profileApproval, true, 'default');
+  const [a, b] = (await pool.query(`SELECT code FROM referral_codes ORDER BY created_at LIMIT 2`)).rows.map((r) => r.code);
+  await pool.query(`INSERT INTO referral_profiles (code, live, pending, status, submitted_at) VALUES ($1, '{}', '{"headline":"Hallo","whatsapp":"+31 6 1234 5678"}', 'pending', now()),
+    ($2, '{"headline":"Live one"}', NULL, 'none', NULL)`, [a, b]);
+  let d = await referralPages();
+  assert.deepEqual(d.pending.map((r) => r.code), [a]); assert.equal(d.pending[0].pending.headline, 'Hallo');
+  assert.deepEqual(d.others.map((r) => r.code), [b]);
+  assert.equal((await referralLinks(new URL('https://x/'))).pagesPending, 1);
+  assert.equal((await body(await referralPageLock({ code: b, locked: true }, outreach))).status, 403);
+  assert.equal((await body(await referralPageLock({ code: b, locked: true }, admissions))).locked, true);
+  const c3 = (await pool.query(`SELECT code FROM referral_codes ORDER BY created_at OFFSET 2 LIMIT 1`)).rows[0].code;
+  assert.equal((await body(await referralPageLock({ code: c3, locked: true }, admissions))).locked, true, 'works without a page yet');
+  d = await referralPages();
+  assert.ok(d.others.find((r) => r.code === c3).locked);
 });
 
 await pool.end();
