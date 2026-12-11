@@ -25,6 +25,7 @@
 //
 // Env: HUBSPOT_TOKEN
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 const HUBSPOT_BASE = "https://api.hubapi.com";
 const COMPANY_TAG = "Pacific Discovery";
 
@@ -82,6 +83,10 @@ async function listPipelines() {
 }
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "conversion-metrics");
+  if (guard instanceof Response) return guard;
+
   try {
     const url = new URL(req.url);
     const startMs = Number(url.searchParams.get("start"));
@@ -211,7 +216,7 @@ export default async (req) => {
       headers: {
         "content-type": "application/json",
         // Cache briefly; most "click a preset" scenarios will be cache hits.
-        "cache-control": "public, max-age=300",
+        "cache-control": "private, max-age=300",
       },
     });
   } catch (err) {

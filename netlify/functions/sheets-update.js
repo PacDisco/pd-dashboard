@@ -5,9 +5,14 @@
 // Body: { programKey, season, field, value }
 // This function forwards it as a GET to the Apps Script Web App with query params.
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 const GSHEET_API_URL = process.env.GSHEET_API_URL || 'https://script.google.com/macros/s/AKfycbznheXhdgXD1Hhjsbjzix7dHgPBcjfGycTfqX8WyhVQuSfeZFihtd7aU3TW9CE8xmMU0Q/exec';
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "sheets-update");
+  if (guard instanceof Response) return guard;
+
   const corsHeaders = {
     'Content-Type': 'application/json',
     'Access-Control-Allow-Origin': '*',

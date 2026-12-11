@@ -35,7 +35,28 @@ export const ENDPOINT_DASHBOARDS = {
   "contact-lookup": { "student-uploads": ["admin", "admissions", "operations"] },
   // No page in this repo calls these, so admin only.
   "hubspot": {},
-  "hot-leads": {}
+  "hot-leads": {},
+  "sheets-update": {},
+  "flag-lead": {},
+  "conversion-metrics": {},
+
+  // Batch 2: endpoints that change data or trigger actions.
+  "flight-tickets": { "ue-flights": ["admin", "operations", "flights"] },
+  "pipeline-sheet": { "pipeline": ["admin", "admissions", "outreach", "programs", "operations"] },
+  "add-contact": {
+    "pd-whatsapp": ["admin", "outreach", "admissions"],
+    "unearthed-whatsapp": ["admin", "outreach", "admissions"]
+  },
+  "send-sign-request": { "sign-request": ["admin", "admissions", "operations"] },
+  "instructors": { "instructors": ["admin", "programs", "operations"] },
+  "program-schedule": { "program-schedule": ["admin", "programs", "operations"] },
+  // The active-programs list stays public (student flight portal); the rest is guarded.
+  "flight-programs": { "flight-programs": ["admin", "operations", "flights"] },
+  "ue-applications": { "ue-applications": ["admin"] },
+  "sales-funnel-data": {
+    "sales-funnel": ["admin", "admissions", "outreach", "programs", "operations"],
+    "marketing-performance": ["admin", "outreach", "operations", "admissions"]
+  }
 };
 
 function jsonResponse(status, body) {

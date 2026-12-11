@@ -68,9 +68,13 @@ export default async (req) => {
 
   // Claim the run BEFORE invoking, so a second click during the round trip sees
   // it and does not start a duplicate.
+  // runToken: the background worker only starts if it's handed this value,
+  // so its public URL can't be used to set refreshes off. Its first status
+  // write replaces this record, so the token only works once.
+  const runToken = crypto.randomUUID();
   await store.setJSON(STATUS_KEY, {
     running: true, done: false, startedAt: new Date().toISOString(),
-    by: user.email, force, summary: "starting…",
+    by: user.email, force, summary: "starting…", runToken,
   });
 
   // Netlify returns 202 immediately for a *-background function and keeps
@@ -78,6 +82,7 @@ export default async (req) => {
   const target = new URL("/.netlify/functions/cash-xero-refresh-background", url.origin);
   target.searchParams.set("force", force ? "1" : "0");
   target.searchParams.set("by", user.email);
+  target.searchParams.set("run", runToken);
 
   try {
     const res = await fetch(target, { method: "POST" });

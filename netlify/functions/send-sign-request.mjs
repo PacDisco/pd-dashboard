@@ -31,6 +31,7 @@
 //     "extra": { "<QID>": "value", ... }   // optional: any other starting-form fields
 //   }
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 const JOTFORM_API = 'https://api.jotform.com';
 
 const JSON_HEADERS = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' };
@@ -40,6 +41,10 @@ function reply(status, body) {
 }
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "send-sign-request");
+  if (guard instanceof Response) return guard;
+
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: JSON_HEADERS });
   if (req.method !== 'POST') return reply(405, { ok: false, error: 'POST only' });
 

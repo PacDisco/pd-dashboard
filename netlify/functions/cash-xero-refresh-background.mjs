@@ -28,14 +28,28 @@ import { getAccessToken, getConnections } from "./_shared/cash-xero.mjs";
 import { currentFiscalYear } from "./_shared/cash-store.mjs";
 import { refreshAll, refreshSummary, budgetOf, STATUS_KEY, statusStore } from "./_shared/cash-refresh.mjs";
 
+// The status record cash-xero-refresh.mjs wrote, and the token this call
+// carried: only a running, claimed run with a matching token may proceed.
+export function isAuthorisedRun(claimed, run) {
+  return Boolean(claimed && claimed.running && claimed.runToken && run && claimed.runToken === run);
+}
+
 export default async (req) => {
-  // Netlify has already authorised this: a background function is only reachable
-  // from the site itself, and the endpoint that triggers it checks the role.
+  // A background function has a public URL like any other, so it checks it
+  // was started by cash-xero-refresh.mjs (which checks the person's Cash
+  // role): that writes a one-time runToken to the status record and passes
+  // it here. Anything else is ignored.
   const url = new URL(req.url);
-  const force = url.searchParams.get("force") === "1";
-  const by = url.searchParams.get("by") || "unknown";
-  const started = Date.now();
   const store = statusStore();
+  const claimed = await store.get(STATUS_KEY, { type: "json" }).catch(() => null);
+  const run = url.searchParams.get("run") || "";
+  if (!isAuthorisedRun(claimed, run)) {
+    console.warn("[cash-xero-refresh-background] ignored: not started by cash-xero-refresh");
+    return new Response("", { status: 202 });
+  }
+  const force = url.searchParams.get("force") === "1";
+  const by = claimed.by || "unknown";
+  const started = Date.now();
 
   const write = (patch) => store.setJSON(STATUS_KEY, {
     startedAt: new Date(started).toISOString(),

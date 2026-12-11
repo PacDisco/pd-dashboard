@@ -95,3 +95,49 @@ test("real handler with a verified operations login gets past the check", async 
     globalThis.fetch = realFetch;
   }
 });
+
+// ── Batch 2 ──────────────────────────────────────────────────────────────
+test("batch 2: every endpoint refuses a caller with no login", async () => {
+  let upstream = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { upstream++; return new Response("{}"); };
+  try {
+    for (const f of ["flight-tickets.js", "pipeline-sheet.js", "instructors.js", "program-schedule.js"]) {
+      const h = (await import(`../netlify/functions/${f}`)).handler;
+      const r = await h({ httpMethod: "GET", headers: {}, queryStringParameters: { action: "list" } });
+      assert.equal(r.statusCode, 401, f);
+    }
+    for (const f of ["sheets-update.js", "add-contact.mjs", "send-sign-request.mjs", "flag-lead.mjs", "ue-applications.mjs", "sales-funnel-data.mjs", "conversion-metrics.mjs"]) {
+      const h = (await import(`../netlify/functions/${f}`)).default;
+      const r = await h(new Request("https://x/api/x?action=meta", { method: "POST", body: "{}" }));
+      assert.equal(r.status, 401, f);
+    }
+    assert.equal(upstream, 0, "nothing upstream without a login");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("flight-programs: active list stays public; archive and edits need a login", async () => {
+  const h = (await import("../netlify/functions/flight-programs.js")).handler;
+  const archive = await h({ httpMethod: "GET", headers: {}, queryStringParameters: { action: "list", include_inactive: "1" } });
+  assert.equal(archive.statusCode, 401);
+  assert.ok(archive.headers["Access-Control-Allow-Origin"] !== undefined || archive.headers["access-control-allow-origin"] !== undefined, "CORS headers kept");
+  const create = await h({ httpMethod: "POST", headers: {}, queryStringParameters: {}, body: JSON.stringify({ action: "create", name: "x" }) });
+  assert.equal(create.statusCode, 401);
+  // The public list isn't stopped by the guard (it then needs the database,
+  // which isn't here — so anything but 401/403 is the pass).
+  const list = await h({ httpMethod: "GET", headers: {}, queryStringParameters: { action: "list" } });
+  assert.ok(![401, 403].includes(list.statusCode), `public list got ${list.statusCode}`);
+});
+
+test("Xero background refresh only runs with the one-time token its trigger wrote", async () => {
+  const { isAuthorisedRun } = await import("../netlify/functions/cash-xero-refresh-background.mjs");
+  const claimed = { running: true, runToken: "t-123", by: "jake@x" };
+  assert.equal(isAuthorisedRun(claimed, "t-123"), true);
+  assert.equal(isAuthorisedRun(claimed, "guess"), false);
+  assert.equal(isAuthorisedRun(claimed, ""), false);
+  assert.equal(isAuthorisedRun({ ...claimed, running: false }, "t-123"), false);   // finished run
+  assert.equal(isAuthorisedRun({ running: true }, ""), false);                    // no token written
+  assert.equal(isAuthorisedRun(null, "t-123"), false);
+});

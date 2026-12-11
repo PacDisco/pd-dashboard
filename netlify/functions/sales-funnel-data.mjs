@@ -17,6 +17,7 @@
 //   - Deal name exactly matches "SAS", "Bali Summer", "Australia Summer 2027"
 //   - pd_program = "College Credit Program"
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 import { applySubmissions } from "./_shared/apply-source.mjs";
 
 const HUBSPOT_TOKEN = process.env.HUBSPOT_PRIVATE_APP_TOKEN || process.env.HUBSPOT_TOKEN;
@@ -700,6 +701,10 @@ function parseSessions(data, months) {
 // -------- Main handler --------
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "sales-funnel-data");
+  if (guard instanceof Response) return guard;
+
   if (!HUBSPOT_TOKEN) {
     return new Response(
       JSON.stringify({ error: "HUBSPOT_PRIVATE_APP_TOKEN not configured" }),

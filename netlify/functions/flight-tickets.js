@@ -1103,6 +1103,11 @@ async function handleDebug() {
 // Entry point
 // --------------------------------------------------------------------------
 exports.handler = async (event) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const { guardEvent } = await import("./_shared/api-guard.mjs");
+  const guard = await guardEvent(event, "flight-tickets");
+  if (!guard.user) return guard;
+
   try {
     const method = event.httpMethod;
     const qs = event.queryStringParameters || {};

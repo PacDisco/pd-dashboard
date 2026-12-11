@@ -206,6 +206,16 @@ exports.handler = async (event) => {
       : {};
     const action = qs.action || body.action || (method === 'GET' ? 'list' : null);
 
+    // The public student flight portal reads the active programs list, so that
+    // one stays open. Everything else (archived programs, create, update,
+    // delete) needs a login with Flight Programs access (_shared/api-guard.mjs).
+    const publicList = method === 'GET' && action === 'list' && !(qs.include_inactive === '1' || qs.include_inactive === 'true');
+    if (!publicList) {
+      const { guardEvent } = await import("./_shared/api-guard.mjs");
+      const guard = await guardEvent(event, "flight-programs");
+      if (!guard.user) return { ...guard, headers: { ...CORS_HEADERS, ...guard.headers } };
+    }
+
     if (method === 'GET'  && action === 'list')   return await handleList(qs);
     if (method === 'POST' && action === 'create') return await handleCreate(body);
     if (method === 'POST' && action === 'update') return await handleUpdate(body);

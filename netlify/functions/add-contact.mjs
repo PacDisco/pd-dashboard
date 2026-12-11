@@ -20,6 +20,7 @@
 //   GOOGLE_CONTACTS_REFRESH_TOKEN  (refresh token)
 //   GOOGLE_CONTACTS_DESTINATION    (display label)
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 const TOKEN_ENDPOINT = 'https://oauth2.googleapis.com/token';
 const PEOPLE_CREATE = 'https://people.googleapis.com/v1/people:createContact';
 
@@ -166,6 +167,10 @@ function buildPersonPayload(input) {
 // Handler
 // ---------------------------------------------------------------------------
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "add-contact");
+  if (guard instanceof Response) return guard;
+
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: JSON_HEADERS });
   }

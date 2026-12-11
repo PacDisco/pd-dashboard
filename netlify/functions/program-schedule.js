@@ -182,6 +182,11 @@ async function handleDelete(body) {
 
 // --------------------------------------------------------------------------
 exports.handler = async (event) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const { guardEvent } = await import("./_shared/api-guard.mjs");
+  const guard = await guardEvent(event, "program-schedule");
+  if (!guard.user) return guard;
+
   if (event.httpMethod === 'OPTIONS') {
     return { statusCode: 204, headers: CORS_HEADERS, body: '' };
   }

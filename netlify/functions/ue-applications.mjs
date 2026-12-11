@@ -55,6 +55,7 @@
  *   UE_PROGRAM_NAME_PROP     (display-name property; auto-detected if unset)
  */
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 const HUBSPOT_API = "https://api.hubapi.com";
 const PROGRAM_OBJECT_TYPE = process.env.UE_PROGRAM_OBJECT_TYPE || "2-58156993";
 
@@ -492,6 +493,10 @@ async function handleCreateContact(body) {
 
 // ---------------------------------------------------------------------------
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "ue-applications");
+  if (guard instanceof Response) return guard;
+
   if (!token()) return json(500, { error: "HUBSPOT_TOKEN env var is not set" });
 
   const url = new URL(req.url);

@@ -7,15 +7,15 @@
 //   2. Stores the flag record in Netlify Blobs (flags.json) so the
 //      dashboard can show the flag state without waiting for a refresh.
 //
-// Security: this endpoint is intentionally open (matches user choice
-// "anyone who can see the dashboard"). Keep your dashboard URL unlisted.
-// If abuse becomes a concern, add a shared-secret check below.
+// Security: needs a login (admin only — no dashboard page in this repo calls
+// it any more). See _shared/api-guard.mjs.
 //
 // Request body (JSON):
 //   { contactId: "123", action: "flag" | "unflag", note?: "text", flaggedBy?: "Jake" }
 //
 // Env vars: HUBSPOT_TOKEN
 
+import { guardRequest } from "./_shared/api-guard.mjs";
 import { getStore } from "@netlify/blobs";
 
 const HUBSPOT_BASE = "https://api.hubapi.com";
@@ -57,6 +57,10 @@ async function createHubSpotNote(contactId, body) {
 }
 
 export default async (req) => {
+  // Login + dashboard access (see _shared/api-guard.mjs).
+  const guard = await guardRequest(req, "flag-lead");
+  if (guard instanceof Response) return guard;
+
   if (req.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });
   }
