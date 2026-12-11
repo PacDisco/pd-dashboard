@@ -24,6 +24,7 @@ import { neon } from "@neondatabase/serverless";
 import { requireDashboard, json } from "./_shared/apply-form-access.mjs";
 import { realSource, classify, ATTRIBUTION_PROPERTIES, HUBSPOT_SOURCE_LABELS } from "../../lead-sources/attribution-kit.mjs";
 import { recoverOffline } from "./sales-funnel-data.mjs";
+import { marketOf, platformOf } from "./_shared/market-attribution.mjs";
 
 export const SLUG = "lead-sources";
 const ROLES = ["admin", "admissions", "outreach"];
@@ -63,6 +64,7 @@ export const CONTACT_PROPS = [
   "how_did_you_find_us_", "hs_analytics_first_url", "hs_analytics_first_referrer",
   "pd_first_channel", "pd_first_source", "pd_first_medium", "pd_first_campaign", "pd_first_landing_page", "pd_first_referrer",
   "pd_last_channel", "pd_last_source", "pd_last_campaign", "pd_first_conversion", "pd_last_conversion", "pd_quiz_archetype",
+  "country", "ip_country",
 ];
 
 const dayMs = 86400000;
@@ -165,6 +167,9 @@ export function buildLeads(contacts, { quizzes = [], apps = [], parents = new Se
       hubspotDetail: [p.hs_analytics_source_data_1, p.hs_analytics_source_data_2].filter(Boolean).join(" › "),
       howFound: p.how_did_you_find_us_ || "",
       real: rs,
+      // Same rules as Marketing Performance (_shared/market-attribution.mjs).
+      market: marketOf(p),
+      platform: ["Paid Social", "Paid Search"].includes(rs.channel) ? platformOf({ ...p, pd_first_source: p.pd_first_source || x?.first?.utm_source || "" }) : "",
       site: x?.first ? { ...classify(x.first), touch: pick(x.first) } : p.pd_first_channel ? { channel: p.pd_first_channel, source: p.pd_first_source || "", medium: p.pd_first_medium || "", campaign: p.pd_first_campaign || "", touch: { landing: p.pd_first_landing_page, referrer: p.pd_first_referrer } } : null,
       latest: x?.last ? classify(x.last) : p.pd_last_channel ? { channel: p.pd_last_channel, source: p.pd_last_source || "", campaign: p.pd_last_campaign || "" } : null,
       quiz: x?.quiz ? x.quiz.archetype || "taken" : p.pd_quiz_archetype || "",

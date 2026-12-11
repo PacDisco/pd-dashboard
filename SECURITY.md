@@ -32,6 +32,7 @@ Responses with personal data are `private`, never `public` or `s-maxage`. A shar
 | `flight-programs` | Flight Programs, for archived programs and create, update and delete. **The active-programs list stays public**, because the student flight portal reads it. |
 | `ue-applications` | UE Applications (admin unless granted) |
 | `sales-funnel-data` | Sales Funnel, Marketing Performance |
+| `marketing-spend` | Reading needs Marketing Performance access, and writing needs admin, outreach or operations. Reading used to be open. |
 | `cash-xero-refresh-background` | Only when started by `cash-xero-refresh` (Cash role check), which hands it a one-time run token |
 | `enrollment` | Enrollment (full data) or Flights (no payments, phones or addresses). See `enrollment.js` |
 | `flight-details`, `flight-documents`, `flights-update` | Flights. See `_shared/flights-access.mjs` |

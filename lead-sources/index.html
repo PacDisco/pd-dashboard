@@ -107,6 +107,7 @@
   </div>
 
   <div class="card"><h2>Channel funnel</h2><p class="sub">By real source. Click a channel to filter the campaign table and the lead list.</p><div class="scroll" id="funnel"></div></div>
+  <div class="card"><h2>Markets</h2><p class="sub">By country: what the lead told us, or where they browsed from if they didn't say. Click a market to filter everything below it. Same rules as Marketing Performance.</p><div class="scroll" id="markets"></div></div>
   <div class="card"><h2>Campaigns &amp; referrers</h2><p class="sub">Source › medium › campaign from the first visit (UTM tags, ad clicks, referring sites), or HubSpot's drill-down when the site didn't see the visit.</p><div class="scroll" id="campaigns"></div></div>
   <div class="card"><h2>Leads</h2><p class="sub" id="leadsSub"></p><div class="row" style="justify-content:flex-end;margin-bottom:8px"><button class="btn ghost" id="csv">Download CSV</button></div><div class="scroll" id="leads"></div><div class="pager" id="pager"></div></div>
 
@@ -124,7 +125,7 @@
 import { CHANNELS } from '/lead-sources/attribution-kit.mjs';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const S = { data: null, channel: '', page: 0 };
+const S = { data: null, channel: '', market: '', page: 0 };
 const PAGE = 100;
 const COLORS = { 'Organic Search': '#55BBD2', 'Paid Search': '#0A96DB', 'Paid Social': '#b07cff', 'Organic Social': '#e17fbd', 'Email Marketing': '#d8a657', 'AI Referrals': '#7ad3c0', 'Referrals': '#81C243', 'Other Campaigns': '#9aa7b0', 'Direct Traffic': '#6c7a86', 'Offline Sources': '#f15c39', 'Unknown (offline)': '#f15c39', 'Unknown': '#4c565e' };
 const iso = (d) => d.toISOString().slice(0, 10);
@@ -140,7 +141,7 @@ async function load() {
     const r = await fetch(`/api/lead-sources?from=${$('#from').value}&to=${$('#to').value}`, { cache: 'no-store' });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
-    S.data = d; S.channel = ''; S.page = 0;
+    S.data = d; S.channel = ''; S.market = ''; S.page = 0;
     const brands = [...new Set(d.leads.map((l) => l.brand).filter(Boolean))].sort();
     const cur = $('#brand').value;
     $('#brand').innerHTML = `<option value="">All</option>${brands.map((b) => `<option${b === cur ? ' selected' : ''}>${esc(b)}</option>`).join('')}`;
@@ -209,7 +210,22 @@ function render() {
     ${rows.map(([k, r]) => `<tr class="click${S.channel === k ? ' on' : ''}" data-ch="${esc(k)}"><td><span class="chip" style="background:${COLORS[k] || '#55BBD2'}22;color:${COLORS[k] || '#55BBD2'}">${esc(k)}</span></td><td class="n">${r.leads}</td><td class="n">${pct(r.leads, all.length)}</td><td class="n${r.offline ? ' off' : ''}">${r.offline || ''}</td><td class="n">${r.quiz || ''}</td><td class="n">${r.app || ''}</td><td class="n">${r.complete || ''}</td><td class="n">${r.paid || ''}</td><td class="n">${pct(r.paid, r.leads)}</td></tr>`).join('')}</tbody></table>`;
   document.querySelectorAll('[data-ch]').forEach((tr) => tr.onclick = () => { S.channel = S.channel === tr.dataset.ch ? '' : tr.dataset.ch; S.page = 0; render(); });
 
-  const view = S.channel ? all.filter((l) => l.real.channel === S.channel) : all;
+  // markets (within the selected channel, if any)
+  const inChannel = S.channel ? all.filter((l) => l.real.channel === S.channel) : all;
+  const mk = new Map();
+  for (const l of inChannel) {
+    const k = l.market || 'Unknown'; const r = mk.get(k) || { leads: 0, quiz: 0, app: 0, complete: 0, paid: 0 };
+    r.leads++; if (l.quiz) r.quiz++; if (l.app) r.app++; if (l.app === 'complete' || l.app === 'paid') r.complete++; if (l.app === 'paid') r.paid++;
+    mk.set(k, r);
+  }
+  const mrows = [...mk].sort((a, b) => (a[0] === 'Unknown') - (b[0] === 'Unknown') || b[1].leads - a[1].leads);
+  const unknownM = (mk.get('Unknown') || {}).leads || 0;
+  $('#markets').innerHTML = `<table><thead><tr><th>Market</th><th class="n">Leads</th><th class="n">% of leads</th><th class="n">Quiz</th><th class="n">Applied</th><th class="n">Complete</th><th class="n">Fee paid</th><th class="n">Lead → paid</th></tr></thead><tbody>
+    ${mrows.map(([k, r]) => `<tr class="click${S.market === k ? ' on' : ''}" data-mk="${esc(k)}"><td>${k === 'Unknown' ? '<span class="em">Unknown</span>' : esc(k)}</td><td class="n">${r.leads}</td><td class="n">${pct(r.leads, inChannel.length)}</td><td class="n">${r.quiz || ''}</td><td class="n">${r.app || ''}</td><td class="n">${r.complete || ''}</td><td class="n">${r.paid || ''}</td><td class="n">${pct(r.paid, r.leads)}</td></tr>`).join('')}</tbody></table>
+    <p class="em" style="margin-top:8px">${pct(inChannel.length - unknownM, inChannel.length)} of these leads have a known country.</p>`;
+  document.querySelectorAll('[data-mk]').forEach((tr) => tr.onclick = () => { S.market = S.market === tr.dataset.mk ? '' : tr.dataset.mk; S.page = 0; render(); });
+
+  const view = S.market ? inChannel.filter((l) => (l.market || 'Unknown') === S.market) : inChannel;
   // campaigns
   const camp = new Map();
   for (const l of view) {
@@ -222,14 +238,15 @@ function render() {
   $('#campaigns').innerHTML = crow.length ? `<table><thead><tr><th>Source › medium › campaign</th><th>Channel</th><th class="n">Leads</th><th class="n">Applied</th><th class="n">Fee paid</th></tr></thead><tbody>${crow.map(([k, r]) => `<tr><td>${esc(k)}</td><td class="em">${esc(r.ch)}</td><td class="n">${r.leads}</td><td class="n">${r.app || ''}</td><td class="n">${r.paid || ''}</td></tr>`).join('')}</tbody></table>` : '<p class="em">No campaign or referrer details for these leads yet.</p>';
 
   // leads
-  $('#leadsSub').textContent = `${view.length.toLocaleString()} leads${S.channel ? ` from ${S.channel}` : ''}, newest first.`;
+  $('#leadsSub').textContent = `${view.length.toLocaleString()} leads${S.channel ? ` from ${S.channel}` : ''}${S.market ? ` in ${S.market}` : ''}, newest first.`;
   const pageRows = view.slice(S.page * PAGE, (S.page + 1) * PAGE);
   const basis = (b) => `<span class="chip ${names[b]?.[1] || 'b-none'}">${names[b]?.[0] || b}</span>`;
-  $('#leads').innerHTML = `<table><thead><tr><th>Created</th><th>Lead</th><th>HubSpot says</th><th>Real source</th><th>First visit</th><th>“How did you find us?”</th><th>Quiz</th><th>Application</th></tr></thead><tbody>
+  $('#leads').innerHTML = `<table><thead><tr><th>Created</th><th>Lead</th><th>HubSpot says</th><th>Real source</th><th>Market</th><th>First visit</th><th>“How did you find us?”</th><th>Quiz</th><th>Application</th></tr></thead><tbody>
     ${pageRows.map((l) => `<tr><td class="em">${l.created ? new Date(l.created).toLocaleDateString() : ''}</td>
       <td>${l.id ? `<a href="https://app.hubspot.com/contacts/3855728/record/0-1/${esc(l.id)}" target="_blank" rel="noopener">${esc(l.name || l.email)}</a>` : esc(l.name || l.email)}<div class="em">${esc(l.email)}</div></td>
       <td class="${l.hubspot === 'Offline Sources' ? 'off' : ''}">${esc(l.hubspot || '—')}<div class="em">${esc(l.hubspotDetail)}</div></td>
-      <td>${esc(l.real.channel)} ${basis(l.real.basis)}<div class="em">${esc(l.real.detail || '')}</div></td>
+      <td>${esc(l.real.channel)}${l.platform ? ` · ${esc(l.platform)}` : ''} ${basis(l.real.basis)}<div class="em">${esc(l.real.detail || '')}</div></td>
+      <td>${esc(l.market || 'Unknown')}</td>
       <td class="em">${l.site?.touch ? esc([l.site.touch.landing && l.site.touch.landing.replace(/^https?:\/\//, ''), l.site.touch.referrer && `from ${l.site.touch.referrer.replace(/^https?:\/\//, '')}`].filter(Boolean).join(' · ')) : ''}</td>
       <td class="em">${esc(l.howFound)}</td><td>${esc(l.quiz)}</td><td>${esc(l.app ? `${l.app}${l.program ? ` · ${l.program}` : ''}` : '')}</td></tr>`).join('')}</tbody></table>`;
   const pages = Math.ceil(view.length / PAGE);
@@ -237,9 +254,9 @@ function render() {
   $('#prev')?.addEventListener('click', () => { S.page--; render(); });
   $('#next')?.addEventListener('click', () => { S.page++; render(); });
   $('#csv').onclick = () => {
-    const cols = ['created', 'email', 'name', 'brand', 'hubspot', 'hubspotDetail', 'realChannel', 'realDetail', 'basis', 'firstSource', 'firstMedium', 'firstCampaign', 'firstLanding', 'firstReferrer', 'howFound', 'quiz', 'app', 'program'];
+    const cols = ['created', 'email', 'name', 'brand', 'hubspot', 'hubspotDetail', 'realChannel', 'realDetail', 'basis', 'platform', 'market', 'firstSource', 'firstMedium', 'firstCampaign', 'firstLanding', 'firstReferrer', 'howFound', 'quiz', 'app', 'program'];
     const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = view.map((l) => [l.created, l.email, l.name, l.brand, l.hubspot, l.hubspotDetail, l.real.channel, l.real.detail, l.real.basis, l.site?.source, l.site?.medium, l.site?.campaign, l.site?.touch?.landing, l.site?.touch?.referrer, l.howFound, l.quiz, l.app, l.program].map(q).join(','));
+    const lines = view.map((l) => [l.created, l.email, l.name, l.brand, l.hubspot, l.hubspotDetail, l.real.channel, l.real.detail, l.real.basis, l.platform, l.market, l.site?.source, l.site?.medium, l.site?.campaign, l.site?.touch?.landing, l.site?.touch?.referrer, l.howFound, l.quiz, l.app, l.program].map(q).join(','));
     const blob = new Blob([[cols.join(','), ...lines].join('\n')], { type: 'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `lead-sources-${d.range.from}-${d.range.to}.csv`; a.click();
   };

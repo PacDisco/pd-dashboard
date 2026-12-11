@@ -201,6 +201,23 @@ for (const k of ["opportunities", "totalSales"]) {
   funnel.bySource.jotform[k]["(Application left blank)"] = spread(0, [0]);
 }
 
+// Real source / market / platform views and the Applications step
+// (sales-funnel-data now returns these; older payloads don't — the stale run
+// below covers that).
+funnel.applicationsTotal = OPPS.map((v) => v * 2 + 1);
+const withApps = (src) => ({ ...src, applications: Object.fromEntries(Object.entries(src.contacts).map(([k, v]) => [k, v.map((n) => Math.round(n / 3))])) });
+funnel.bySource.hubspot = withApps(funnel.bySource.hubspot);
+funnel.bySource.jotform = withApps(funnel.bySource.jotform);
+funnel.bySource.real = withApps(JSON.parse(JSON.stringify(funnel.bySource.hubspot)));
+const view = (labels, weights) => withApps({
+  labels,
+  contacts: Object.fromEntries(labels.map((l, i) => [l, LEADS.map((n) => Math.round(n * weights[i]))])),
+  opportunities: Object.fromEntries(labels.map((l, i) => [l, OPPS.map((n) => Math.round(n * weights[i]))])),
+  totalSales: Object.fromEntries(labels.map((l, i) => [l, SALES.map((n) => Math.round(n * weights[i]))])),
+});
+funnel.bySource.market = view(["United States", "Netherlands", "Brazil", "Unknown"], [.5, .1, .05, .35]);
+funnel.bySource.platform = view(["Paid Social · Meta", "Paid Social · TikTok", "Paid Search · Google Ads"], [.1, .05, .05]);
+
 const CHANNELS = [
   "Paid Search", "Paid Social", "Organic Search", "Organic Social", "Email Marketing",
   "Direct Traffic", "Referrals", "Other Campaigns", "Offline Sources", "AI Referrals",
@@ -273,7 +290,19 @@ await page.waitForTimeout(600);
 // --- structure
 check("no page errors", consoleErrors.length === 0, consoleErrors.join(" | "));
 check("error banner hidden", await page.locator("#error-banner").isHidden());
-check("6 KPI tiles", (await page.locator("#kpis .kpi").count()) === 6);
+check("7 KPI tiles", (await page.locator("#kpis .kpi").count()) === 7);
+check("funnel table has an Applications column", /Applications/i.test(await page.locator("#cost-table thead").innerText()));
+check("funnel table defaults to the real source", /Real source/i.test(await page.locator("#cost-table thead").innerText()));
+check("platform table lists TikTok", /TikTok/.test(await page.locator("#platform-table").innerText()));
+check("market table lists the Netherlands, Unknown last", await page.evaluate(() => {
+  const rows = [...document.querySelectorAll("#market-table tbody tr td:first-child")].map((t) => t.innerText);
+  return rows.includes("Netherlands") && rows[rows.length - 1] === "Unknown";
+}));
+check("market coverage stated", /have a known country/.test(await page.locator("#market-coverage").innerText()));
+check("missing spend flagged for TikTok", /TikTok/.test(await page.locator("#spend-gaps").innerText()) && await page.locator("#spend-gaps").isVisible());
+await page.click('#cost-basis button[data-basis="hubspot"]');
+check("basis switch → Original Source", /Original Source/i.test(await page.locator("#cost-table thead").innerText()));
+await page.click('#cost-basis button[data-basis="real"]');
 check("back button present", (await page.locator('a[href="/"]').count()) >= 1);
 
 // --- the join that this dashboard exists for
@@ -552,7 +581,8 @@ check("coverage line warns against reading it as a share of all leads",
 
 // --- spend editor
 const cells = await page.locator("#spend-table input.cell").count();
-check("spend grid rendered (12 months x 4 channels)", cells === 48, `cells=${cells}`);
+// 6 platform/channel columns + the 2 unsplit columns this range already has figures in.
+check("spend grid rendered (12 months x 8 columns)", cells === 96, `cells=${cells}`);
 check("save disabled with no edits", await page.locator("#save-spend").isDisabled());
 
 // FX seeded from the stored USD rows, not from a hardcoded guess.
@@ -624,7 +654,7 @@ check("cmp: previous period is same length, immediately prior",
 await page.locator("#cmp-yoy").click();
 await page.waitForTimeout(600);
 
-check("cmp: every KPI carries a delta", (await page.locator("#kpis .kpi .delta").count()) === 6);
+check("cmp: every KPI carries a delta", (await page.locator("#kpis .kpi .delta").count()) === 7);
 check("cmp: prior values shown", (await page.locator("#kpis .prev-val").count()) >= 5);
 check("cmp: header names both periods", (await page.locator("#generated").innerText()).includes(" vs "));
 check("cmp: cost table gained comparison columns",
@@ -659,11 +689,12 @@ check("export: invisible on screen", report.hiddenOnScreen);
 check("export: four headline tiles", report.tiles === 4, `tiles=${report.tiles}`);
 check("export: a row per month plus a total", report.rows === MONTHS.length + 1, `rows=${report.rows}`);
 check("export: names both periods", /compared with/.test(report.text));
-// Screen order is spend, sessions, leads, opps, sales, cost-per-sale; the
-// report carries the middle four.
+// Screen order is spend, sessions, leads, applications, opps, sales,
+// cost-per-sale; the report carries sessions, leads, opps and sales.
+const reportOrder = [1, 2, 4, 5].map((i) => screenDeltas[i]);
 check("export: deltas match the dashboard badges",
-  JSON.stringify(report.deltas) === JSON.stringify(screenDeltas.slice(1, 5)),
-  `report=${report.deltas} screen=${screenDeltas.slice(1, 5)}`);
+  JSON.stringify(report.deltas) === JSON.stringify(reportOrder),
+  `report=${report.deltas} screen=${reportOrder}`);
 check("export: totals match the funnel payload",
   report.totals.includes(funnel.contacts.reduce((a, b) => a + b, 0).toLocaleString("en-NZ")),
   report.totals.join(" / "));
@@ -737,7 +768,7 @@ await page2.waitForTimeout(400);
 
 check("degraded: no page errors", errs2.length === 0, errs2.join(" | "));
 check("degraded: fatal error banner NOT shown", await page2.locator("#error-banner").isHidden());
-check("degraded: funnel KPIs still render", (await page2.locator("#kpis .kpi").count()) === 6);
+check("degraded: funnel KPIs still render", (await page2.locator("#kpis .kpi").count()) === 7);
 check("degraded: cost table still lists channels", (await page2.locator("#cost-table tbody tr").count()) > 1);
 const notice2 = await page2.locator("#traffic-notice").innerText();
 check("degraded: explains the missing table", /marketing_spend/.test(notice2), notice2.slice(0, 120));
@@ -769,7 +800,7 @@ await page3.waitForFunction(() => document.querySelectorAll("#kpis .kpi").length
 await page3.waitForTimeout(400);
 
 check("stale: no page errors", errs3.length === 0, errs3.join(" | "));
-check("stale: funnel KPIs still render", (await page3.locator("#kpis .kpi").count()) === 6);
+check("stale: funnel KPIs still render", (await page3.locator("#kpis .kpi").count()) === 7);
 check("stale: offline panel says it is unavailable",
   /unavailable/i.test(await page3.locator("#offline-head").innerText()));
 check("stale: jotform panel falls back rather than lying",

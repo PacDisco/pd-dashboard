@@ -101,7 +101,7 @@
   td.cmp { color: var(--accent-2); }
 
   /* KPIs */
-  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; margin-bottom: 28px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px; margin-bottom: 28px; }
   .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; position: relative; overflow: hidden; }
   .kpi::before { content: ''; position: absolute; top: 0; left: 0; right: 0; height: 2px; background: linear-gradient(90deg, var(--accent), var(--accent-2) 70%, transparent); opacity: .8; }
   .kpi .label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
@@ -324,14 +324,34 @@
   <div id="traffic-notice" class="notice hidden"></div>
 
   <section class="kpis" id="kpis"></section>
+  <div id="spend-gaps" class="notice hidden" style="margin-bottom:24px;"></div>
 
   <section class="cards">
 
     <div class="card wide">
-      <h2>Cost per outcome, by channel</h2>
-      <p class="h-sub">The join this dashboard exists for: hand-entered ad spend against live HubSpot outcomes. Channels with no spend recorded show their volume but no cost — that is not zero cost, it is unmeasured.</p>
+      <h2>Source funnel and cost per outcome</h2>
+      <p class="h-sub">What each source led to — sessions, leads, applications, opportunities and sales — and what each step cost. <strong>Real source</strong> is the Lead Sources dashboard's answer: HubSpot's Original Source, then the quiz / application's own record of the first visit, then the Offline recovery. Sessions are HubSpot's tracked website visits by channel, so they're the same in both views. Channels with no spend recorded show volume but no cost — unmeasured, not free.</p>
+      <div class="switch-row">
+        <div id="cost-basis" role="group" aria-label="Attribute leads and sales by">
+          <button class="pill active" data-basis="real">Real source</button>
+          <button class="pill" data-basis="hubspot">HubSpot Original Source</button>
+        </div>
+      </div>
       <div class="scroll"><table id="cost-table"><tbody></tbody></table></div>
       <div class="skeleton" id="skel-cost"></div>
+    </div>
+
+    <div class="card wide">
+      <h2>Paid platforms</h2>
+      <p class="h-sub">Paid Social and Paid Search split by ad platform — Meta, TikTok, Google Ads — with each platform's own spend. A lead's platform comes from the source of their first visit (UTM source, ad click, or HubSpot's drill-down).</p>
+      <div class="scroll"><table id="platform-table"><tbody></tbody></table></div>
+    </div>
+
+    <div class="card wide">
+      <h2>Markets</h2>
+      <p class="h-sub">Results by country: what the lead told us, or where they browsed from if they didn't say. Spend isn't recorded per country, so this shows conversion, not cost.</p>
+      <div class="scroll"><table id="market-table"><tbody></tbody></table></div>
+      <p class="coverage" id="market-coverage"></p>
     </div>
 
     <div class="card">
@@ -558,6 +578,9 @@ const state = {
   /* 'total' = ranked bars for the whole range; 'month' = the spreadsheet
      layout, source down the side and months across. */
   attrView: { hs: 'total', jf: 'total' },
+  /* Which attribution the funnel table uses: 'real' (Lead Sources' real
+     source) or 'hubspot' (Original Source as HubSpot recorded it). */
+  costBasis: 'real',
   /* Currency per spendable channel, and the single USD→NZD rate applied to
      every USD figure in the range. Both are seeded from whatever is already
      stored so the app never silently re-rates historical rows with a
@@ -593,9 +616,9 @@ async function fetchJson(url) {
    honest across these — dividing two months of spend by a year of sales
    produces a number that looks precise and means nothing. */
 function spendCoveredMonths() {
-  const chans = channelsWithSpend();
+  const keys = Object.keys(state.spend.spend || {});
   return state.spend.months
-    .map((_, i) => chans.some((c) => Number(state.spend.spend[c][i]) > 0))
+    .map((_, i) => keys.some((c) => Number(state.spend.spend[c][i]) > 0))
     .map((covered, i) => (covered ? i : -1))
     .filter((i) => i >= 0);
 }
@@ -611,6 +634,7 @@ function totalsFor(funnel, spendPayload) {
     spend: chans.reduce((acc, c) => acc + sum(spendPayload.spend[c]), 0),
     sessions: sum(funnel.traffic),
     leads: sum(funnel.contacts),
+    apps: sum(funnel.applicationsTotal),
     opps: sum(funnel.opportunities),
     sales: sum(funnel.totalSales),
     coveredMonths: covered.length,
@@ -640,6 +664,8 @@ function renderKpis() {
       delta: B ? deltaBadge(A.sessions, B.sessions) : '', prev: B ? int(B.sessions) : '' },
     { label: 'Leads', value: int(A.leads), sub: 'PD-tagged contacts',
       delta: B ? deltaBadge(A.leads, B.leads) : '', prev: B ? int(B.leads) : '' },
+    { label: 'Applications', value: int(A.apps), sub: 'submitted',
+      delta: B ? deltaBadge(A.apps, B.apps) : '', prev: B ? int(B.apps) : '' },
     { label: 'Opportunities', value: int(A.opps), sub: 'application fee paid',
       delta: B ? deltaBadge(A.opps, B.opps) : '', prev: B ? int(B.opps) : '' },
     { label: 'Sales', value: int(A.sales), sub: 'deposit received',
@@ -660,7 +686,13 @@ function renderKpis() {
 /* -------- cost per outcome -------- */
 function channelsWithSpend() {
   if (!state.spend) return [];
-  return state.spend.channels.filter((c) => sum(state.spend.spend[c]) > 0);
+  // Platform lines roll up into their channel.
+  return [...new Set(Object.keys(state.spend.spend).filter((c) => sum(state.spend.spend[c]) > 0).map(parentChannel))];
+}
+/* The attribution the funnel table is using (falls back to HubSpot for a
+   payload from before the real-source views existed). */
+function basisOf(funnel) {
+  return funnel.bySource[state.costBasis] || funnel.bySource.hubspot;
 }
 
 /* Sessions come from HubSpot Analytics, which emits the same channel labels as
@@ -675,18 +707,19 @@ function sessionsFor(funnel, label) {
 const SESSIONS_UNAVAILABLE_FOR = new Set(['Offline Sources', 'AI Referrals']);
 
 function channelTotals(funnel, spendPayload, label) {
-  const hs = funnel.bySource.hubspot;
+  const src = basisOf(funnel);
   return {
-    spend: spendPayload.spend[label] ? sum(spendPayload.spend[label]) : 0,
+    spend: spendSum(spendPayload, label),
     sessions: sessionsFor(funnel, label),
-    leads: sum(hs.contacts[label]),
-    opps: sum(hs.opportunities[label]),
-    sales: sum(hs.totalSales[label]),
+    leads: sum(src.contacts[label]),
+    apps: sum((src.applications || {})[label]),
+    opps: sum(src.opportunities[label]),
+    sales: sum(src.totalSales[label]),
   };
 }
 
 function renderCostTable() {
-  const hs = state.funnel.bySource.hubspot;
+  const hs = basisOf(state.funnel);
   const cmp = !!state.funnelB;
   // Union of channels that have spend, channels that produced anything, and
   // channels that only drew traffic. That last group is the interesting one:
@@ -700,8 +733,8 @@ function renderCostTable() {
   if (cmp) {
     // A channel that existed only in the prior period still belongs in the
     // table — dropping it would hide the fact that it stopped producing.
-    for (const l of state.funnelB.bySource.hubspot.labels || []) labels.add(l);
-    for (const c of state.spendB.channels) if (sum(state.spendB.spend[c]) > 0) labels.add(c);
+    for (const l of basisOf(state.funnelB).labels || []) labels.add(l);
+    for (const c of Object.keys(state.spendB.spend)) if (sum(state.spendB.spend[c]) > 0) labels.add(parentChannel(c));
   }
   const rows = [...labels].map((label) => {
     const a = channelTotals(state.funnel, state.spend, label);
@@ -711,8 +744,9 @@ function renderCostTable() {
 
   const t = rows.reduce((acc, r) => ({
     spend: acc.spend + r.spend, sessions: acc.sessions + r.sessions, leads: acc.leads + r.leads,
-    opps: acc.opps + r.opps, sales: acc.sales + r.sales,
-  }), { spend: 0, sessions: 0, leads: 0, opps: 0, sales: 0 });
+    apps: acc.apps + r.apps, opps: acc.opps + r.opps, sales: acc.sales + r.sales,
+  }), { spend: 0, sessions: 0, leads: 0, apps: 0, opps: 0, sales: 0 });
+  const conv = (a, b) => (b ? `${Math.round((a / b) * 1000) / 10}%` : '—');
 
   const tb = cmp ? rows.reduce((acc, r) => ({
     spend: acc.spend + r.b.spend, leads: acc.leads + r.b.leads,
@@ -733,8 +767,8 @@ function renderCostTable() {
 
   els.costTable.innerHTML = `
     <thead><tr>
-      <th>Channel</th><th class="n">Spend</th><th class="n">Sessions</th><th class="n">Leads</th><th class="n">Opps</th>
-      <th class="n">Sales</th><th class="n">Cost / lead</th><th class="n">Cost / opp</th><th class="n">Cost / sale</th>
+      <th>${state.costBasis === 'real' ? 'Real source' : 'Original Source'}</th><th class="n">Spend</th><th class="n">Sessions</th><th class="n">Leads</th><th class="n">Applications</th><th class="n">Opps</th>
+      <th class="n">Sales</th><th class="n" title="Sales ÷ leads">Lead → sale</th><th class="n">Cost / lead</th><th class="n">Cost / app</th><th class="n">Cost / opp</th><th class="n">Cost / sale</th>
       ${cmpHead}
     </tr></thead>
     <tbody>
@@ -746,9 +780,12 @@ function renderCostTable() {
             ? 'title="Sessions are website visits. Offline records have no visit attributed to them, and HubSpot&#39;s sessions endpoint has no AI Referrals bucket."' : ''}>${
             r.sessions ? int(r.sessions) : (SESSIONS_UNAVAILABLE_FOR.has(r.label) ? 'n/a' : '—')}</td>
           <td class="n">${int(r.leads)}</td>
+          <td class="n">${int(r.apps)}</td>
           <td class="n">${int(r.opps)}</td>
           <td class="n">${int(r.sales)}</td>
+          <td class="n">${conv(r.sales, r.leads)}</td>
           <td class="n">${costPer(r.spend, r.leads)}</td>
+          <td class="n">${costPer(r.spend, r.apps)}</td>
           <td class="n">${costPer(r.spend, r.opps)}</td>
           <td class="n">${costPer(r.spend, r.sales)}</td>
           ${cmpCells(r)}
@@ -758,8 +795,11 @@ function renderCostTable() {
         <td class="n">${nz(t.spend)}</td>
         <td class="n">${int(t.sessions)}</td>
         <td class="n">${int(t.leads)}</td>
+        <td class="n">${int(t.apps)}</td>
         <td class="n">${int(t.opps)}</td><td class="n">${int(t.sales)}</td>
+        <td class="n">${conv(t.sales, t.leads)}</td>
         <td class="n">${costPer(t.spend, t.leads)}</td>
+        <td class="n">${costPer(t.spend, t.apps)}</td>
         <td class="n">${costPer(t.spend, t.opps)}</td>
         <td class="n">${costPer(t.spend, t.sales)}</td>
         ${cmp ? `<td class="n cmp">${int(tb.sales)}</td>
@@ -767,6 +807,85 @@ function renderCostTable() {
                  <td class="n">${deltaBadge(t.sales, tb.sales)}</td>` : ''}
       </tr>
     </tbody>`;
+}
+
+
+/* -------- paid platforms -------- */
+function renderPlatforms() {
+  const table = document.getElementById('platform-table');
+  const pf = state.funnel.bySource.platform;
+  if (!pf) { table.innerHTML = '<tbody><tr><td class="dim">Platform data needs the updated sales-funnel-data function.</td></tr></tbody>'; return; }
+  const sp = state.spend;
+  const labels = new Set([...(pf.labels || []), ...Object.keys(sp.spend).filter((k) => k.includes(' · ') && sum(sp.spend[k]) > 0)]);
+  const rows = [...labels].map((label) => ({
+    label,
+    spend: sum(sp.spend[label]),
+    leads: sum(pf.contacts[label]), apps: sum((pf.applications || {})[label]),
+    opps: sum(pf.opportunities[label]), sales: sum(pf.totalSales[label]),
+  })).sort((a, b) => (b.spend - a.spend) || (b.leads - a.leads));
+  const unsplit = LEGACY_SPEND.filter((c) => sum(sp.spend[c]) > 0);
+  table.innerHTML = rows.length ? `
+    <thead><tr><th>Platform</th><th class="n">Spend</th><th class="n">Leads</th><th class="n">Applications</th><th class="n">Opps</th><th class="n">Sales</th>
+      <th class="n">Cost / lead</th><th class="n">Cost / app</th><th class="n">Cost / sale</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td>${esc(r.label)}</td>
+      <td class="n ${r.spend ? '' : 'dim'}">${r.spend ? nz(r.spend) : '—'}</td>
+      <td class="n">${int(r.leads)}</td><td class="n">${int(r.apps)}</td><td class="n">${int(r.opps)}</td><td class="n">${int(r.sales)}</td>
+      <td class="n">${costPer(r.spend, r.leads)}</td><td class="n">${costPer(r.spend, r.apps)}</td><td class="n">${costPer(r.spend, r.sales)}</td></tr>`).join('')}
+    ${unsplit.map((c) => `<tr><td class="dim">${esc(c)} — not split by platform</td><td class="n">${nz(sum(sp.spend[c]))}</td><td colspan="7" class="dim">Spend entered before platforms were tracked. Counted in the channel total above, not against a platform.</td></tr>`).join('')}
+    </tbody>` : '<tbody><tr><td class="dim">No paid leads or paid spend in this range.</td></tr></tbody>';
+}
+
+/* -------- markets -------- */
+function renderMarkets() {
+  const table = document.getElementById('market-table');
+  const mk = state.funnel.bySource.market;
+  const cov = document.getElementById('market-coverage');
+  if (!mk) { table.innerHTML = '<tbody><tr><td class="dim">Market data needs the updated sales-funnel-data function.</td></tr></tbody>'; cov.textContent = ''; return; }
+  const rows = (mk.labels || []).map((label) => ({
+    label,
+    leads: sum(mk.contacts[label]), apps: sum((mk.applications || {})[label]),
+    opps: sum(mk.opportunities[label]), sales: sum(mk.totalSales[label]),
+  })).sort((a, b) => ((a.label === 'Unknown') - (b.label === 'Unknown')) || (b.sales - a.sales) || (b.leads - a.leads));
+  const tot = rows.reduce((a, r) => ({ leads: a.leads + r.leads, apps: a.apps + r.apps, opps: a.opps + r.opps, sales: a.sales + r.sales }), { leads: 0, apps: 0, opps: 0, sales: 0 });
+  const pct = (a, b) => (b ? `${Math.round((a / b) * 1000) / 10}%` : '—');
+  table.innerHTML = `
+    <thead><tr><th>Market</th><th class="n">Leads</th><th class="n">% of leads</th><th class="n">Applications</th><th class="n">Opps</th><th class="n">Sales</th>
+      <th class="n">Lead → app</th><th class="n">Lead → sale</th><th class="n">% of sales</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><td${r.label === 'Unknown' ? ' class="dim"' : ''}>${esc(r.label)}</td>
+      <td class="n">${int(r.leads)}</td><td class="n">${pct(r.leads, tot.leads)}</td><td class="n">${int(r.apps)}</td>
+      <td class="n">${int(r.opps)}</td><td class="n">${int(r.sales)}</td>
+      <td class="n">${pct(r.apps, r.leads)}</td><td class="n">${pct(r.sales, r.leads)}</td><td class="n">${pct(r.sales, tot.sales)}</td></tr>`).join('')}</tbody>`;
+  const unknown = rows.find((r) => r.label === 'Unknown') || { leads: 0, sales: 0 };
+  cov.textContent = `${pct(tot.leads - unknown.leads, tot.leads)} of leads and ${pct(tot.sales - unknown.sales, tot.sales)} of sales have a known country.`;
+}
+
+/* -------- missing spend -------- */
+/* A paid platform that brought leads in a month (or had spend in other months
+   of the range) but has no spend for that month is almost certainly a figure
+   nobody typed in — and it makes that month's cost per lead look free. */
+function renderSpendGaps() {
+  const el = document.getElementById('spend-gaps');
+  const sp = state.spend; const pf = state.funnel.bySource.platform || { contacts: {} };
+  if (!sp || sp.unavailable) { el.classList.add('hidden'); return; }
+  const gaps = [];
+  for (const line of PAID_PLATFORM_LINES) {
+    const anySpend = sum(sp.spend[line]) > 0;
+    const legacy = sp.spend[parentChannel(line)] || [];
+    const missing = sp.months.filter((ym, i) => {
+      if ((Number((sp.spend[line] || [])[i]) || 0) > 0) return false;
+      if ((Number(legacy[i]) || 0) > 0) return false;           // an unsplit figure covers it
+      return anySpend || (Number(((pf.contacts || {})[line] || [])[i]) || 0) > 0;
+    });
+    if (missing.length) {
+      const shown = missing.length > 4
+        ? `${missing.length} of ${sp.months.length} months, latest ${missing.slice(-3).map(fmtMonthLabel).join(', ')}`
+        : missing.map(fmtMonthLabel).join(', ');
+      gaps.push(`<strong>${esc(line.split(' · ')[1])}</strong>: ${shown}`);
+    }
+  }
+  if (!gaps.length) { el.classList.add('hidden'); el.innerHTML = ''; return; }
+  el.innerHTML = `<strong>Spend missing.</strong> These platforms brought leads or had spend in this range, but nothing is entered for some months, so cost per lead and per sale will look too low: ${gaps.join(' · ')}. Add them in <em>Ad spend</em> below.`;
+  el.classList.remove('hidden');
 }
 
 /* -------- attribution: two rankings, deliberately not paired -------- */
@@ -1173,7 +1292,7 @@ function renderTrend() {
   const f = state.funnel;
   const months = f.months;
   const spendByMonth = months.map((_, i) =>
-    channelsWithSpend().reduce((acc, c) => acc + (Number(state.spend.spend[c][i]) || 0), 0));
+    Object.keys(state.spend.spend).reduce((acc, c) => acc + (Number(state.spend.spend[c][i]) || 0), 0));
 
   destroyChart('trend');
   const ctx = document.getElementById('chart-trend');
@@ -1218,7 +1337,28 @@ function renderTrend() {
 /* Only the channels you can actually buy are offered for entry. Recording
    spend against Organic Search would be a category error, and an editable
    cell is an invitation to make one. */
-const SPENDABLE = ['Paid Search', 'Paid Social', 'Other Campaigns', 'Email Marketing'];
+/* Spend is entered per platform for the paid channels. "Paid Social · Meta"
+   rolls up into Paid Social. The unsplit "Paid Search" / "Paid Social"
+   columns only appear for ranges that already have figures in them, so
+   nothing entered before the split is lost or counted twice. */
+const SPENDABLE = ['Paid Search · Google Ads', 'Paid Search · Microsoft Ads', 'Paid Social · Meta', 'Paid Social · TikTok', 'Other Campaigns', 'Email Marketing'];
+const LEGACY_SPEND = ['Paid Search', 'Paid Social'];
+const PAID_PLATFORM_LINES = ['Paid Search · Google Ads', 'Paid Social · Meta', 'Paid Social · TikTok'];
+const USD_BY_DEFAULT = new Set(['Paid Social', 'Paid Social · Meta', 'Paid Social · TikTok', 'Paid Social · LinkedIn']);
+function parentChannel(k) { return String(k).split(' · ')[0]; }
+/* Channel-level spend at month i: the channel's own row plus its platforms. */
+function spendAt(payload, channel, i) {
+  if (!payload || !payload.spend) return 0;
+  return Object.keys(payload.spend).reduce((acc, k) =>
+    acc + ((k === channel || (k.includes(' · ') && parentChannel(k) === channel)) ? (Number(payload.spend[k][i]) || 0) : 0), 0);
+}
+function spendSum(payload, channel) {
+  return (payload?.months || []).reduce((acc, _, i) => acc + spendAt(payload, channel, i), 0);
+}
+function spendCols() {
+  return [...SPENDABLE, ...LEGACY_SPEND.filter((c) => state.spend && sum(state.spend.spend[c]) > 0)];
+}
+function spendColLabel(c) { return LEGACY_SPEND.includes(c) ? `${c} (not split)` : c; }
 
 function existingRow(ym, channel) {
   return (state.spend.rows || []).find((r) => r.month === ym && r.channel === channel);
@@ -1230,9 +1370,9 @@ function existingRow(ym, channel) {
 function seedFxFromStored() {
   const rows = state.spend.rows || [];
   state.currency = {};
-  for (const c of SPENDABLE) {
+  for (const c of spendCols()) {
     const row = rows.find((r) => r.channel === c);
-    state.currency[c] = row ? row.currency : (c === 'Paid Social' ? 'USD' : 'NZD');
+    state.currency[c] = row ? row.currency : (USD_BY_DEFAULT.has(c) ? 'USD' : 'NZD');
   }
   const usdRow = rows.find((r) => r.currency === 'USD' && r.fxToNzd > 0);
   state.fx = usdRow ? usdRow.fxToNzd : null;
@@ -1243,7 +1383,7 @@ function seedFxFromStored() {
 }
 
 function usesUsd() {
-  return SPENDABLE.some((c) => state.currency[c] === 'USD');
+  return spendCols().some((c) => state.currency[c] === 'USD');
 }
 
 function renderSpendTable() {
@@ -1251,7 +1391,7 @@ function renderSpendTable() {
   els.spendTable.innerHTML = `
     <thead><tr>
       <th>Month</th>
-      ${SPENDABLE.map((c) => `<th class="n">${c}<select class="cur" data-cur-for="${c}" aria-label="${c} billing currency">
+      ${spendCols().map((c) => `<th class="n">${spendColLabel(c)}<select class="cur" data-cur-for="${c}" aria-label="${c} billing currency">
             <option value="NZD"${state.currency[c] === 'NZD' ? ' selected' : ''}>NZD</option>
             <option value="USD"${state.currency[c] === 'USD' ? ' selected' : ''}>USD</option>
           </select></th>`).join('')}
@@ -1261,7 +1401,7 @@ function renderSpendTable() {
       ${months.map((ym, i) => `
         <tr>
           <td>${fmtMonthLabel(ym)}</td>
-          ${SPENDABLE.map((c) => {
+          ${spendCols().map((c) => {
             const row = existingRow(ym, c);
             const val = row ? row.amount : '';
             const cur = state.currency[c];
@@ -1272,7 +1412,7 @@ function renderSpendTable() {
                      title="${cur}" />
             </td>`;
           }).join('')}
-          <td class="n dim" data-total-for="${ym}">${nz(SPENDABLE.reduce((a, c) => a + (state.spend.spend[c] ? Number(state.spend.spend[c][i]) || 0 : 0), 0))}</td>
+          <td class="n dim" data-total-for="${ym}">${nz(spendCols().reduce((a, c) => a + (state.spend.spend[c] ? Number(state.spend.spend[c][i]) || 0 : 0), 0))}</td>
         </tr>`).join('')}
     </tbody>`;
 
@@ -1538,6 +1678,9 @@ function rerender() {
   renderTrafficNotice();
   renderKpis();
   renderCostTable();
+  renderPlatforms();
+  renderMarkets();
+  renderSpendGaps();
   renderAttribution('hubspot', 'chart-hs', 'hs');
   renderAttribution('jotform', 'chart-jf', 'jf');
   renderSessionsNote();
@@ -1701,6 +1844,13 @@ function wireSwitch(selector, prop, attr) {
   });
 }
 wireSwitch('.metric-switch', 'attrMetric', 'metric');
+document.getElementById('cost-basis').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-basis]');
+  if (!btn || !state.funnel) return;
+  document.querySelectorAll('#cost-basis .pill').forEach((b) => b.classList.toggle('active', b === btn));
+  state.costBasis = btn.dataset.basis;
+  renderCostTable();
+});
 wireSwitch('.view-switch', 'attrView', 'view');
 els.compareOn.addEventListener('change', () => {
   setCompareVisible(els.compareOn.checked);

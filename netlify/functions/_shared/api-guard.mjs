@@ -53,6 +53,7 @@ export const ENDPOINT_DASHBOARDS = {
   // The active-programs list stays public (student flight portal); the rest is guarded.
   "flight-programs": { "flight-programs": ["admin", "operations", "flights"] },
   "ue-applications": { "ue-applications": ["admin"] },
+  "marketing-spend": { "marketing-performance": ["admin", "outreach", "operations", "admissions"] },
   "sales-funnel-data": {
     "sales-funnel": ["admin", "admissions", "outreach", "programs", "operations"],
     "marketing-performance": ["admin", "outreach", "operations", "admissions"]

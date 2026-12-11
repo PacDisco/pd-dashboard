@@ -19,6 +19,22 @@
 
 import { guardRequest } from "./_shared/api-guard.mjs";
 import { applySubmissions } from "./_shared/apply-source.mjs";
+import { MARKET_ATTRIBUTION_PROPS, realChannel, platformOf, marketOf } from "./_shared/market-attribution.mjs";
+
+// Paid channels get a per-platform split (Meta / TikTok / Google Ads …) so
+// spend entered per platform can be set against them.
+const PAID_CHANNELS = new Set(["Paid Social", "Paid Search"]);
+
+// The real source, market and platform for one contact — the same rules the
+// Lead Sources dashboard uses (_shared/market-attribution.mjs).
+function attributionOf(p) {
+  const real = realChannel(p, recoverOffline);
+  return {
+    real,
+    market: marketOf(p),
+    platform: PAID_CHANNELS.has(real) ? `${real} · ${platformOf(p)}` : null,
+  };
+}
 
 const HUBSPOT_TOKEN = process.env.HUBSPOT_PRIVATE_APP_TOKEN || process.env.HUBSPOT_TOKEN;
 const HS_BASE = "https://api.hubapi.com";
@@ -333,6 +349,7 @@ async function fetchContactSources(contactIds) {
     SOURCE_PROPS.jotform,
     ...DRILLDOWN_PROPS,
     ...Object.values(JOTFORM_DETAIL_FIELDS),
+    ...MARKET_ATTRIBUTION_PROPS,
   ];
   const map = new Map();
 
@@ -355,11 +372,58 @@ async function fetchContactSources(contactIds) {
         advisor_name: p.advisor_name || null,
         event_name_and_location: p.event_name_and_location || null,
         word_of_mouth_referral_name: p.word_of_mouth_referral_name || null,
+        ...attributionOf(p),
       });
     }
     if (i + 100 < unique.length) await sleep(150);
   }
   return map;
+}
+
+// Applicants' contacts, looked up by email, with the same source properties.
+async function fetchContactsByEmail(emails) {
+  const props = [
+    "email", SOURCE_PROPS.hubspot, SOURCE_PROPS.jotform, ...DRILLDOWN_PROPS,
+    ...Object.values(JOTFORM_DETAIL_FIELDS), ...MARKET_ATTRIBUTION_PROPS,
+  ];
+  const map = new Map();
+  const list = [...new Set(emails.filter(Boolean))];
+  for (let i = 0; i < list.length; i += 100) {
+    const data = await hsPost("/crm/v3/objects/contacts/batch/read", {
+      idProperty: "email", properties: props, inputs: list.slice(i, i + 100).map((id) => ({ id })),
+    });
+    for (const c of data.results || []) {
+      const p = c.properties || {};
+      const email = String(p.email || "").toLowerCase();
+      if (!email) continue;
+      map.set(email, {
+        email, hubspot: p[SOURCE_PROPS.hubspot] || null, jotform: p[SOURCE_PROPS.jotform] || null,
+        dd3: p[DRILLDOWN_PROPS[0]] || null, dd4: p[DRILLDOWN_PROPS[1]] || null, dd5: p[DRILLDOWN_PROPS[2]] || null,
+        advisor_name: p.advisor_name || null, event_name_and_location: p.event_name_and_location || null,
+        word_of_mouth_referral_name: p.word_of_mouth_referral_name || null,
+        ...attributionOf(p),
+      });
+    }
+    if (i + 100 < list.length) await sleep(150);
+  }
+  return map;
+}
+
+/** Pure: one application per person per month — their first submission in it. */
+export function applicationsByMonth(submissions, months) {
+  const first = new Map();   // email|month → earliest
+  for (const s of submissions || []) {
+    const t = Date.parse(String(s.at).replace(" ", "T"));
+    if (!s.email || isNaN(t)) continue;
+    // The month as written on the submission — converting through a timezone
+    // would move a 1st-of-the-month application into the previous month.
+    const ym = String(s.at).slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+    if (!months.includes(ym)) continue;
+    const k = `${s.email}|${ym}`;
+    if (!first.has(k) || t < first.get(k).t) first.set(k, { email: s.email, ym, t });
+  }
+  return [...first.values()];
 }
 
 function primaryContactId(deal) {
@@ -425,6 +489,7 @@ async function fetchPdContacts(startISO, endISO) {
     SOURCE_PROPS.jotform,
     ...DRILLDOWN_PROPS,
     ...Object.values(JOTFORM_DETAIL_FIELDS),
+    ...MARKET_ATTRIBUTION_PROPS,
   ];
   const all = [];
   let after = undefined;
@@ -462,6 +527,7 @@ async function fetchPdContacts(startISO, endISO) {
         advisor_name: p.advisor_name || null,
         event_name_and_location: p.event_name_and_location || null,
         word_of_mouth_referral_name: p.word_of_mouth_referral_name || null,
+        ...attributionOf(p),
       });
     }
     after = data.paging?.next?.after;
@@ -533,7 +599,10 @@ function emailFieldRank(name, t) {
 
 async function fetchJotformAttribution() {
   // Map<emailLower, { primary, advisor, event, wordOfMouth }>
+  // map.submissions = [{ email, at }] — every application (Jotform + pd-apply)
+  // with its submission time, for the Applications step of the funnel.
   const map = new Map();
+  map.submissions = [];
   if (!JOTFORM_API_KEY) {
     console.warn("JOTFORM_API_KEY not set — skipping Jotform attribution enrichment");
     return map;
@@ -579,6 +648,7 @@ async function fetchJotformAttribution() {
           else if (name === "wordOf" || t.includes("word of mouth referral")) wom = val;
         }
         if (!email) continue;
+        if (sub.created_at) map.submissions.push({ email, at: sub.created_at });
         const prev = map.get(email) || {};
         map.set(email, {
           primary: primary || prev.primary || null,
@@ -788,7 +858,20 @@ export default async (req) => {
 
     // -------- Bucket builders --------
     const emptyArr = () => months.map(() => 0);
-    const makeBucketMap = () => ({ hubspot: {}, jotform: {} });
+    // hubspot / jotform as before; real = the Lead Sources real source;
+    // market = country; platform = paid channel split by ad platform.
+    const MODES = ["hubspot", "jotform", "real", "market", "platform"];
+    const makeBucketMap = () => Object.fromEntries(MODES.map((m) => [m, {}]));
+    // Count one deal/contact into the real / market / platform buckets.
+    const countAttribution = (bucket, entry, idx) => {
+      ensure(bucket, "real", entry?.real || UNKNOWN_LABEL)[idx]++;
+      ensure(bucket, "market", entry?.market || "Unknown")[idx]++;
+      if (entry?.platform) ensure(bucket, "platform", entry.platform)[idx]++;
+    };
+    const dealEntry = (deal) => {
+      const cid = dealContactId(deal);
+      return cid ? sourceMap.get(cid) : null;
+    };
     const ensure = (bucket, mode, label) => {
       if (!bucket[mode][label]) bucket[mode][label] = emptyArr();
       return bucket[mode][label];
@@ -877,6 +960,7 @@ export default async (req) => {
       const jfLabel = dealSource(d, "jotform");
       ensure(oppsBySource, "hubspot", hsLabel)[idx]++;
       ensure(oppsBySource, "jotform", jfLabel)[idx]++;
+      countAttribution(oppsBySource, dealEntry(d), idx);
       const subArr = ensureSub(oppsBySubSource, jfLabel, dealSubSource(d, jfLabel));
       if (subArr) subArr[idx]++;
     }
@@ -897,6 +981,7 @@ export default async (req) => {
       const jfLabel = dealSource(d, "jotform");
       ensure(salesDpBySource, "hubspot", hsLabel)[idx]++;
       ensure(salesDpBySource, "jotform", jfLabel)[idx]++;
+      countAttribution(salesDpBySource, dealEntry(d), idx);
       const subArr = ensureSub(salesDpBySubSource, jfLabel, dealSubSource(d, jfLabel));
       if (subArr) subArr[idx]++;
     }
@@ -926,6 +1011,7 @@ export default async (req) => {
       const jfLabel = dealSource(d, "jotform");
       ensure(salesSkipBySource, "hubspot", hsLabel)[idx]++;
       ensure(salesSkipBySource, "jotform", jfLabel)[idx]++;
+      countAttribution(salesSkipBySource, dealEntry(d), idx);
       const subArr = ensureSub(salesSkipBySubSource, jfLabel, dealSubSource(d, jfLabel));
       if (subArr) subArr[idx]++;
     }
@@ -956,6 +1042,7 @@ export default async (req) => {
           if (hsLabel === "Offline Sources") recordOffline(offlineContacts, c, idx);
           ensure(contactsBySource, "hubspot", hsLabel)[idx]++;
           ensure(contactsBySource, "jotform", jfLabel)[idx]++;
+          countAttribution(contactsBySource, c, idx);
           const fieldName = JOTFORM_DETAIL_FIELDS[jfLabel];
           if (fieldName) {
             const detail = (c[fieldName] || "").trim() || UNKNOWN_LABEL;
@@ -967,13 +1054,32 @@ export default async (req) => {
       if (i + 3 < months.length) await sleep(250);
     }
 
+    // Applications: one per person per month (Jotform + pd-apply), attributed
+    // through the applicant's contact like everything else.
+    const appsTotal = emptyArr();
+    const appsBySource = makeBucketMap();
+    const appRows = applicationsByMonth(jotformMap.submissions, months);
+    let appContacts = new Map();
+    try { appContacts = await fetchContactsByEmail(appRows.map((r) => r.email)); }
+    catch (err) { console.warn("applications: contact lookup failed:", err.message); }
+    for (const r of appRows) {
+      const idx = idxOf(r.ym);
+      if (idx < 0) continue;
+      appsTotal[idx]++;
+      const c = appContacts.get(r.email);
+      if (c) enrichJotform(c, jotformMap);
+      ensure(appsBySource, "hubspot", c ? hubspotSourceLabel(c.hubspot) : UNKNOWN_LABEL)[idx]++;
+      ensure(appsBySource, "jotform", c ? jotformLabel(c) : UNKNOWN_LABEL)[idx]++;
+      countAttribution(appsBySource, c, idx);
+    }
+
     const trafficResult = await getTraffic(months);
 
     const totalSales = months.map((_, i) => salesDpTotal[i] + salesSkipTotal[i]);
 
     // totalSales by source = salesDp + salesSkip per source
     const totalSalesBySource = makeBucketMap();
-    for (const mode of ["hubspot", "jotform"]) {
+    for (const mode of MODES) {
       const labels = new Set([
         ...Object.keys(salesDpBySource[mode]),
         ...Object.keys(salesSkipBySource[mode]),
@@ -999,9 +1105,9 @@ export default async (req) => {
     }
 
     // Collect labels
-    const sourceLabels = { hubspot: new Set(), jotform: new Set() };
-    for (const mode of ["hubspot", "jotform"]) {
-      for (const bucket of [contactsBySource, oppsBySource, salesDpBySource, salesSkipBySource]) {
+    const sourceLabels = Object.fromEntries(MODES.map((m) => [m, new Set()]));
+    for (const mode of MODES) {
+      for (const bucket of [contactsBySource, appsBySource, oppsBySource, salesDpBySource, salesSkipBySource]) {
         for (const label of Object.keys(bucket[mode])) {
           sourceLabels[mode].add(label);
         }
@@ -1027,6 +1133,8 @@ export default async (req) => {
         trafficSource: trafficResult.source,
         trafficViewId: ANALYTICS_VIEW_ID,
         contacts: contactsTotal,
+        // Applications submitted (one per person per month), Jotform + pd-apply.
+        applicationsTotal: appsTotal,
         opportunities: oppsTotal,
         salesViaDp: salesDpTotal,
         salesSkipDp: salesSkipTotal,
@@ -1036,6 +1144,7 @@ export default async (req) => {
           hubspot: {
             labels: [...sourceLabels.hubspot].sort(),
             contacts: contactsBySource.hubspot,
+            applications: appsBySource.hubspot,
             opportunities: oppsBySource.hubspot,
             salesViaDp: salesDpBySource.hubspot,
             salesSkipDp: salesSkipBySource.hubspot,
@@ -1044,11 +1153,24 @@ export default async (req) => {
           jotform: {
             labels: [...sourceLabels.jotform].sort(),
             contacts: contactsBySource.jotform,
+            applications: appsBySource.jotform,
             opportunities: oppsBySource.jotform,
             salesViaDp: salesDpBySource.jotform,
             salesSkipDp: salesSkipBySource.jotform,
             totalSales: totalSalesBySource.jotform,
           },
+          // Same shape, new views (see _shared/market-attribution.mjs):
+          // real = Lead Sources' real source; market = country;
+          // platform = "Paid Social · Meta" etc.
+          ...Object.fromEntries(["real", "market", "platform"].map((m) => [m, {
+            labels: [...sourceLabels[m]].sort(),
+            contacts: contactsBySource[m],
+            applications: appsBySource[m],
+            opportunities: oppsBySource[m],
+            salesViaDp: salesDpBySource[m],
+            salesSkipDp: salesSkipBySource[m],
+            totalSales: totalSalesBySource[m],
+          }])),
         },
         offline: {
           contacts: offlineContacts,

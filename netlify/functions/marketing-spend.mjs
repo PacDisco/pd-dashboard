@@ -20,10 +20,9 @@
 //   POST  upsert  { rows: [{ month, channel, amount, currency?, fxToNzd?, note? }] }
 //                 -> { written, rows }
 //
-// Reads are open, matching sales-funnel-data.mjs — /api/* sits outside the
-// edge auth gate and the aggregate is not sensitive. Writes are gated: this
-// is business data that ends up in board reporting, and an unauthenticated
-// POST would let anyone rewrite the cost base. See _shared/identity.mjs.
+// Reads need a login with Marketing Performance access (_shared/api-guard.mjs).
+// Writes need admin, outreach or operations: this is business data that ends
+// up in board reporting. See _shared/identity.mjs.
 //
 // Env vars:
 //   NETLIFY_DATABASE_URL   Neon; auto-injected by Netlify DB
@@ -31,6 +30,7 @@
 
 import { neon } from "@neondatabase/serverless";
 import { verifiedUser, actorName } from "./_shared/identity.mjs";
+import { guardRequest } from "./_shared/api-guard.mjs";
 
 // Channel labels MUST match those emitted by sales-funnel-data.mjs
 // (HUBSPOT_SOURCE_LABELS + CHANNEL_FIELD_TO_LABEL). A spend row whose channel
@@ -47,6 +47,15 @@ const CHANNELS = [
   "Other Campaigns",
   "Offline Sources",
   "AI Referrals",
+  // Per-platform spend for the paid channels. "Paid Social · Meta" rolls up
+  // into Paid Social on the dashboard (with any older unsplit "Paid Social"
+  // figure), and is set against leads whose platform is Meta
+  // (_shared/market-attribution.mjs → platformOf).
+  "Paid Social · Meta",
+  "Paid Social · TikTok",
+  "Paid Social · LinkedIn",
+  "Paid Search · Google Ads",
+  "Paid Search · Microsoft Ads",
 ];
 const CHANNEL_SET = new Set(CHANNELS);
 
@@ -268,6 +277,10 @@ export default async (req) => {
     const action = (url.searchParams.get("action") || body?.action || (method === "GET" ? "list" : "")).toLowerCase();
 
     if (method === "GET" && action === "list") {
+      // Reads need a login with Marketing Performance access too: spend is
+      // board-reporting data (_shared/api-guard.mjs). Used to be open.
+      const guard = await guardRequest(req, "marketing-spend");
+      if (guard instanceof Response) return guard;
       return await handleList(url);
     }
 

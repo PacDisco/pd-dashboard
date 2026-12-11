@@ -14,6 +14,7 @@
     "test:session": "node --test test/session-keepalive.test.mjs",
     "test:session-ui": "node test/session-keepalive.smoke.mjs",
     "test:api-guard": "node --test test/api-guard.test.mjs",
+    "test:market": "node --test test/market-attribution.test.mjs",
     "test:badges": "node test/tile-badges.test.mjs",
     "test:access-ui": "node test/dashboard-access.smoke.mjs",
     "test:cash": "node test/field-cash.test.mjs",
