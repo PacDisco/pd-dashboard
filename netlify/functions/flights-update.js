@@ -1,9 +1,12 @@
 // Netlify serverless function — Flights Dashboard cell editor
 // Endpoint: POST /api/flights-update
 // Body: { dealId: string, field: string, value: string | null }
-// Only the 7 whitelisted flight properties are writable. Datetime fields
+// Only the 7 whitelisted flight properties are writable. Caller must be signed
+// in with access to the Flights dashboard (_shared/flights-access.mjs). Datetime fields
 // accept either ISO 8601 strings (from datetime-local inputs) or epoch ms;
 // everything else is sent through as a plain string.
+
+import { requireFlightsUser } from './_shared/flights-access.mjs';
 
 const HUBSPOT_API = 'https://api.hubapi.com';
 
@@ -63,6 +66,11 @@ export default async (req) => {
     });
   }
   if (req.method !== 'POST') return json(405, { error: 'POST only' });
+
+  // /api/* bypasses the page's login gate, so check the caller here: signed in
+  // and allowed on the Flights dashboard. (This endpoint used to be open.)
+  const user = await requireFlightsUser(req, 'flights-update');
+  if (user instanceof Response) return user;
 
   const token = process.env.HUBSPOT_TOKEN;
   if (!token) return json(500, { error: 'HUBSPOT_TOKEN not set' });
