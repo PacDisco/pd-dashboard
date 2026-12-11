@@ -134,3 +134,17 @@ test("open only works for a file on that deal; remove takes it off the list", as
   assert.deepEqual((await r.json()).documents, []);
   assert.equal(dealDocs, "[]");
 });
+
+import { coerceValue } from "../netlify/functions/flights-update.js";
+
+test("program arrival fields: local wall-clock times, dates as midnight UTC, text trimmed", () => {
+  // 8am typed is stored as 08:00 with Z — no timezone shift, whoever types it.
+  assert.equal(coerceValue("program_arrival_window_start", "2027-02-01T08:00"), "2027-02-01T08:00:00.000Z");
+  assert.equal(coerceValue("program_arrival_window_end", "2027-02-01T14:30:00.000Z"), "2027-02-01T14:30:00.000Z");
+  assert.throws(() => coerceValue("program_arrival_window_start", "1 Feb 8am"));
+  assert.equal(coerceValue("program_departure_date", "2027-05-01"), String(Date.UTC(2027, 4, 1)));
+  assert.throws(() => coerceValue("program_departure_date", "2027-02-30"));
+  assert.equal(coerceValue("program_arrival_airport", "  Nadi (NAN) "), "Nadi (NAN)");
+  assert.equal(coerceValue("program_departure_date", ""), "");
+  assert.throws(() => coerceValue("program_departure_airport", "x".repeat(121)));
+});

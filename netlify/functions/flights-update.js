@@ -23,8 +23,12 @@ const ALLOWED_FIELDS = {
   departure_time:                 { type: 'datetime' },
   // Program arrival details (set per program from the Flights page, or per
   // student). Plain text; shown to the student in the portal.
-  program_arrival_window:         { type: 'text', max: 200 },
+  // Arrival window times are LOCAL TIME AT THE AIRPORT: stored as that
+  // wall-clock time with a Z ("walltime") and always read back in UTC.
+  program_arrival_window_start:   { type: 'walltime' },
+  program_arrival_window_end:     { type: 'walltime' },
   program_arrival_airport:        { type: 'text', max: 120 },
+  program_departure_date:         { type: 'date' },
   program_departure_airport:      { type: 'text', max: 120 },
 };
 const MAX_BULK = 300;
@@ -39,9 +43,25 @@ function json(status, body) {
 // Coerce an incoming value to what HubSpot expects.
 // HubSpot datetime properties accept ISO 8601 strings or epoch ms; we send ISO.
 // Empty / null / undefined means "clear the field" → HubSpot wants an empty string.
-function coerceValue(field, raw) {
+export function coerceValue(field, raw) {
   if (raw === null || raw === undefined || raw === '') return '';
   const cfg = ALLOWED_FIELDS[field];
+
+  if (cfg.type === 'walltime') {
+    const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::00(?:\.000)?Z?)?$/.exec(String(raw));
+    if (!m) throw new Error(`Invalid time for ${field}: ${raw}`);
+    const iso = `${m[1]}T${m[2]}:${m[3]}:00.000Z`;
+    if (isNaN(new Date(iso).getTime())) throw new Error(`Invalid time for ${field}: ${raw}`);
+    return iso;
+  }
+
+  if (cfg.type === 'date') {
+    // HubSpot date properties take midnight UTC as epoch ms.
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(raw));
+    const ms = m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
+    if (isNaN(ms) || new Date(ms).getUTCDate() !== +m[3]) throw new Error(`Invalid date for ${field}: ${raw}`);
+    return String(ms);
+  }
 
   if (cfg.type === 'datetime') {
     // Accept epoch ms (number or numeric string) or anything Date() can parse
@@ -64,21 +84,21 @@ function coerceValue(field, raw) {
 }
 
 // Several deals at once (a whole program): HubSpot batch update, 100 per call.
-async function batchUpdate(token, dealIds, field, value) {
+async function batchUpdate(token, dealIds, properties) {
   for (let i = 0; i < dealIds.length; i += 100) {
     const part = dealIds.slice(i, i + 100);
     const resp = await fetch(`${HUBSPOT_API}/crm/v3/objects/deals/batch/update`, {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ inputs: part.map((id) => ({ id, properties: { [field]: value } })) })
+      body: JSON.stringify({ inputs: part.map((id) => ({ id, properties })) })
     });
     if (!resp.ok) {
       const errBody = await resp.text();
-      console.error(`HubSpot batch update ${field} failed: ${resp.status} ${errBody}`);
+      console.error(`HubSpot batch update failed: ${resp.status} ${errBody}`);
       return json(resp.status, { error: `HubSpot error (${resp.status})`, detail: errBody, updatedBefore: i });
     }
   }
-  return json(200, { ok: true, field, value, count: dealIds.length });
+  return json(200, { ok: true, properties, count: dealIds.length });
 }
 
 export default async (req) => {
@@ -113,16 +133,23 @@ export default async (req) => {
       return json(400, { error: `dealIds must be 1–${MAX_BULK} deal ids` });
     }
   } else if (!dealId || typeof dealId !== 'string') return json(400, { error: 'dealId required' });
-  if (!field || !ALLOWED_FIELDS[field]) {
-    return json(400, { error: `Field "${field}" is not editable from the Flights dashboard` });
+  // Either one field ({ field, value }) or several at once ({ properties }).
+  const incoming = body.properties && typeof body.properties === 'object' ? body.properties : { [field]: body.value };
+  const names = Object.keys(incoming);
+  if (!names.length) return json(400, { error: 'Nothing to update' });
+  const properties = {};
+  for (const name of names) {
+    if (!ALLOWED_FIELDS[name]) return json(400, { error: `Field "${name}" is not editable from the Flights dashboard` });
+    try { properties[name] = coerceValue(name, incoming[name]); }
+    catch (err) { return json(400, { error: err.message }); }
+  }
+  if (properties.program_arrival_window_start && properties.program_arrival_window_end &&
+      properties.program_arrival_window_end <= properties.program_arrival_window_start) {
+    return json(400, { error: 'The arrival window has to end after it starts' });
   }
 
-  let value;
-  try { value = coerceValue(field, body.value); }
-  catch (err) { return json(400, { error: err.message }); }
-
   if (dealIds) {
-    try { return await batchUpdate(token, dealIds, field, value); }
+    try { return await batchUpdate(token, dealIds, properties); }
     catch (err) { console.error(`flights-update batch error: ${err.message}`); return json(500, { error: err.message }); }
   }
 
@@ -132,13 +159,13 @@ export default async (req) => {
       {
         method: 'PATCH',
         headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ properties: { [field]: value } })
+        body: JSON.stringify({ properties })
       }
     );
 
     if (!resp.ok) {
       const errBody = await resp.text();
-      console.error(`HubSpot PATCH ${dealId}/${field} failed: ${resp.status} ${errBody}`);
+      console.error(`HubSpot PATCH ${dealId} (${names.join(', ')}) failed: ${resp.status} ${errBody}`);
       return json(resp.status, { error: `HubSpot error (${resp.status})`, detail: errBody });
     }
 
@@ -146,8 +173,10 @@ export default async (req) => {
     return json(200, {
       ok: true,
       dealId,
-      field,
-      value,
+      properties,
+      // Kept for older callers that sent one { field, value }.
+      field: names.length === 1 ? names[0] : undefined,
+      value: names.length === 1 ? properties[names[0]] : undefined,
       updatedAt: (updated.properties && updated.properties.hs_lastmodifieddate) || new Date().toISOString()
     });
   } catch (err) {

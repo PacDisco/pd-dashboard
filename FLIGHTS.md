@@ -5,14 +5,27 @@ The PD **Flights** dashboard (`/flights/`) shows each student's flight details f
 ## What's on the page
 
 The table has Student Name, PD Program, Pipeline, Travel Year and Stage, then:
-- **Arrival Window**, **Arrival Airport** and **Departure Airport**. The team sets these. Each one is editable per student and saves when you leave the cell.
-- **Flight Form** and **Tickets**.
+- **Arrival Window**: a date, plus from and to times
+- **Arrival Airport**
+- **Departure Date**
+- **Departure Airport**
+- **Flight Form** and **Tickets**
 
-Each program's tab has a **Program arrival details** bar. Fill it in and press **Apply to all N** to set those values for every student in that program.
-- If students currently have different values, the field says "Varies by student". Leave it blank to keep their individual values.
+The team sets the four arrival columns. Each is editable per student and saves when you leave the cell. The window only saves once it has a date and both times, and the end has to be after the start.
+
+Each program's tab has a **Program arrival details** bar with the same fields. Press **Apply to all N** to set them for every student in that program.
+- A field where students currently differ is marked "varies by student". Leave it blank to keep their individual values.
 - If applying would replace a value set for an individual student, it asks first.
 
-These are stored on each deal as `program_arrival_window`, `program_arrival_airport` and `program_departure_airport` (single-line text). The student portal shows them in Visas, Flights & Insurance. `/api/flights-update` accepts `{ dealIds: [...], field, value }` for the per-program save. Flights-only logins get these fields too.
+**Times are local time at the airport.** "8:00" means 8am in Nadi, whoever types it and wherever they are. They're stored as that wall-clock time with a Z and always read back in UTC, so no timezone shifts them, on the dashboard or in the portal.
+
+HubSpot deal properties:
+- `program_arrival_window_start` and `program_arrival_window_end` (date and time)
+- `program_arrival_airport` (text)
+- `program_departure_date` (date)
+- `program_departure_airport` (text)
+
+`/api/flights-update` takes `{ dealId | dealIds, properties: {...} }`, or the older `{ dealId, field, value }`. The student portal shows these values, and Flights-only logins get them too.
 
 The older editable flight-number and flight-time columns, Contact Emails and the summary cards have been removed. Their HubSpot properties are untouched.
 

@@ -37,6 +37,8 @@
   .cell-input[data-saved="true"]  { background: #d1fae5; border-color: #10b981; }
   .cell-input[data-error="true"]  { background: #fee2e2; border-color: #ef4444; }
   .cell-input[type="datetime-local"] { min-width: 175px; }
+  .cell-input[type="date"] { min-width: 135px; width: auto; }
+  .cell-input.fd-time, input.fd-time { min-width: 0; width: 96px; }
   select.cell-input { min-width: 150px; appearance: auto; background-color: #fff; }
   select.cell-input:focus { background: #fff; }
   .email-list { font-size: 12px; max-width: 240px; }
@@ -177,7 +179,7 @@ function renderTable(deals, tableId) {
       '<td class="px-4 py-3 text-sm text-gray-700 whitespace-nowrap">' + esc(d.pipeline) + '</td>' +
       '<td class="px-4 py-3 text-sm text-gray-700 text-center">' + esc(d.travelYear) + '</td>' +
       '<td class="px-4 py-3 text-sm"><span class="px-2 py-1 rounded-full text-xs font-medium ' + stageBadge(d.stage) + '">' + esc(d.stage) + '</span></td>' +
-      ARRIVAL_COLS.map(function(c) { return renderArrivalCell(d, c); }).join('') +
+      ARRIVAL_COLS.map(function(c, ci) { return renderArrivalCell(d, c, ci); }).join('') +
       '<td class="px-4 py-3 text-sm fd-form-cell" data-deal-id="' + esc(d.id) + '">' + renderFormCell(d.id) + '</td>' +
       '<td class="px-4 py-3 text-sm fd-docs-cell" data-deal-id="' + esc(d.id) + '">' + renderDocsCell(d.id) + '</td>';
     rows += '</tr>';
@@ -387,52 +389,137 @@ function attachListeners() {
 // ═══════════════════════════════════════════
 // PROGRAM ARRIVAL DETAILS
 // Set per program (the bar on each program tab fills every student in it) and
-// overridable per student (the cells). Stored on each deal; shown to the
+// overridable per student (the row cells). Stored on each deal; shown to the
 // student in the portal. Saved through /api/flights-update.
+//
+// Times are LOCAL TIME AT THE AIRPORT ("8am in Nadi"), whoever is typing them
+// and wherever they are. They're stored as that wall-clock time with a Z, and
+// always read back with UTC getters, so no timezone ever shifts them.
 // ═══════════════════════════════════════════
 var ARRIVAL_COLS = [
-  { field: 'program_arrival_window',    key: 'programArrivalWindow',    label: 'Arrival Window',    placeholder: 'e.g. 1 Feb 2027, 8am–2pm' },
-  { field: 'program_arrival_airport',   key: 'programArrivalAirport',   label: 'Arrival Airport',   placeholder: 'e.g. Nadi (NAN)' },
-  { field: 'program_departure_airport', key: 'programDepartureAirport', label: 'Departure Airport', placeholder: 'e.g. Auckland (AKL)' }
+  { label: 'Arrival Window', kind: 'window', props: [
+      { field: 'program_arrival_window_start', key: 'programArrivalStart' },
+      { field: 'program_arrival_window_end',   key: 'programArrivalEnd' } ] },
+  { label: 'Arrival Airport', kind: 'text', placeholder: 'e.g. Nadi (NAN)', props: [
+      { field: 'program_arrival_airport', key: 'programArrivalAirport' } ] },
+  { label: 'Departure Date', kind: 'date', props: [
+      { field: 'program_departure_date', key: 'programDepartureDate' } ] },
+  { label: 'Departure Airport', kind: 'text', placeholder: 'e.g. Auckland (AKL)', props: [
+      { field: 'program_departure_airport', key: 'programDepartureAirport' } ] }
 ];
 
-function renderArrivalCell(d, col) {
-  var v = d[col.key] || '';
-  return '<td class="px-2 py-2"><input class="cell-input arrival-input" type="text" ' +
-    'data-deal-id="' + esc(d.id) + '" data-field="' + esc(col.field) + '" data-original="' + esc(v) + '" ' +
-    'value="' + esc(v) + '" placeholder="—" aria-label="' + esc(col.label) + '"></td>';
+// Stored wall-clock ISO → { date: 'YYYY-MM-DD', time: 'HH:MM' } (UTC getters on purpose).
+function wallParts(iso) {
+  if (!iso) return { date: '', time: '' };
+  var str = String(iso);
+  // A value without a timezone (just saved from an input) is wall-clock too:
+  // pin it to Z so the browser's own timezone can't shift it.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(str)) str += 'Z';
+  var d = new Date(str);
+  if (isNaN(d.getTime())) return { date: '', time: '' };
+  var p = function(n) { return (n < 10 ? '0' : '') + n; };
+  return {
+    date: d.getUTCFullYear() + '-' + p(d.getUTCMonth() + 1) + '-' + p(d.getUTCDate()),
+    time: p(d.getUTCHours()) + ':' + p(d.getUTCMinutes())
+  };
+}
+function wallIso(date, time) { return date && time ? date + 'T' + time : ''; }
+function dateOnly(v) { var m = /^(\d{4}-\d{2}-\d{2})/.exec(String(v || '')); return m ? m[1] : ''; }
+
+// The inputs for one column. `values` is { key: storedValue }.
+function arrivalControls(col, values, attrs, opts) {
+  opts = opts || {};
+  var a = attrs || '';
+  var ph = function(text) { return opts.mixed ? 'Varies' : text; };
+  if (col.kind === 'window') {
+    var s = wallParts(values.programArrivalStart);
+    var e = wallParts(values.programArrivalEnd);
+    return '<div class="flex items-center gap-1 flex-wrap">' +
+      '<input type="date" class="' + opts.cls + '" data-part="date" ' + a + ' value="' + esc(s.date || e.date) + '" aria-label="Arrival date"' + (opts.mixed ? ' title="Varies by student"' : '') + '>' +
+      '<input type="time" class="' + opts.cls + ' fd-time" data-part="from" ' + a + ' value="' + esc(s.time) + '" aria-label="Arrive from">' +
+      '<span class="text-gray-400 text-xs">to</span>' +
+      '<input type="time" class="' + opts.cls + ' fd-time" data-part="to" ' + a + ' value="' + esc(e.time) + '" aria-label="Arrive by">' +
+    '</div>';
+  }
+  if (col.kind === 'date') {
+    return '<input type="date" class="' + opts.cls + '" data-part="value" ' + a + ' value="' + esc(dateOnly(values[col.props[0].key])) + '" aria-label="' + esc(col.label) + '"' + (opts.mixed ? ' title="Varies by student"' : '') + '>';
+  }
+  return '<input type="text" class="' + opts.cls + '" data-part="value" ' + a + ' value="' + esc(values[col.props[0].key] || '') + '" placeholder="' + esc(ph(opts.bar ? col.placeholder : '—')) + '" aria-label="' + esc(col.label) + '">';
 }
 
-// One value if every student in the program has it, else null (they differ).
-function commonValue(deals, key) {
-  var first = deals.length ? (deals[0][key] || '') : '';
-  for (var i = 1; i < deals.length; i++) if ((deals[i][key] || '') !== first) return null;
+// Read a column's inputs (inside `root`) → { field: value } to save, or { error }.
+function readColumn(col, root) {
+  var get = function(part) { var el = root.querySelector('[data-part="' + part + '"]'); return el ? el.value.trim() : ''; };
+  if (col.kind === 'window') {
+    var date = get('date'), from = get('from'), to = get('to');
+    if (!date && !from && !to) return { program_arrival_window_start: '', program_arrival_window_end: '' };
+    if (!date) return { error: 'Choose the arrival date' };
+    if (!from || !to) return { error: 'Set both arrival times' };
+    if (to <= from) return { error: 'The window has to end after it starts' };
+    return { program_arrival_window_start: wallIso(date, from), program_arrival_window_end: wallIso(date, to) };
+  }
+  var out = {};
+  out[col.props[0].field] = get('value');
+  return out;
+}
+
+// What's stored now for a column, in the same shape readColumn produces.
+function storedColumn(col, d) {
+  var out = {};
+  col.props.forEach(function(p) {
+    var v = d[p.key] || '';
+    if (col.kind === 'window') { var w = wallParts(v); v = w.date ? wallIso(w.date, w.time) : ''; }
+    if (col.kind === 'date') v = dateOnly(v);
+    out[p.field] = v;
+  });
+  return out;
+}
+function sameValues(a, b) { return Object.keys(a).every(function(k) { return (a[k] || '') === (b[k] || ''); }); }
+
+function renderArrivalCell(d, col, ci) {
+  return '<td class="px-2 py-2 arrival-cell" data-deal-id="' + esc(d.id) + '" data-col="' + ci + '" style="min-width:' + (col.kind === 'window' ? 270 : col.kind === 'date' ? 150 : 150) + 'px">' +
+    arrivalControls(col, d, '', { cls: 'cell-input arrival-input' }) + '</td>';
+}
+
+// Every student in the program shares the same stored values → those; else null.
+function commonColumn(col, deals) {
+  if (!deals.length) return null;
+  var first = storedColumn(col, deals[0]);
+  for (var i = 1; i < deals.length; i++) if (!sameValues(first, storedColumn(col, deals[i]))) return null;
   return first;
 }
 
 function renderProgramBar(programName, deals) {
   var ids = deals.map(function(d) { return d.id; });
-  var fields = ARRIVAL_COLS.map(function(c) {
-    var common = commonValue(deals, c.key);
-    var ph = common === null ? 'Varies by student — type to set for all' : c.placeholder;
-    return '<label class="flex-1 min-w-0 block"><span class="block text-xs font-semibold text-gray-600 mb-1">' + esc(c.label) + '</span>' +
-      '<input type="text" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm program-bar-input" ' +
-      'data-field="' + esc(c.field) + '" data-key="' + esc(c.key) + '" data-common="' + (common === null ? '' : esc(common)) + '" data-mixed="' + (common === null ? '1' : '') + '" ' +
-      'value="' + esc(common || '') + '" placeholder="' + esc(ph) + '"></label>';
+  var fields = ARRIVAL_COLS.map(function(col, ci) {
+    var common = commonColumn(col, deals);
+    var values = {};
+    col.props.forEach(function(p) { values[p.key] = common ? common[p.field] : ''; });
+    return '<div class="program-bar-col" data-col="' + ci + '" data-mixed="' + (common ? '' : '1') + '">' +
+      '<span class="block text-xs font-semibold text-gray-600 mb-1">' + esc(col.label) +
+        (common ? '' : ' <span class="font-normal text-amber-700">(varies by student)</span>') + '</span>' +
+      arrivalControls(col, values, '', { cls: 'px-2 py-2 border border-gray-300 rounded-lg text-sm program-bar-input', mixed: !common, bar: true }) +
+    '</div>';
   }).join('');
   return '<div class="bg-white rounded-xl shadow-sm border border-gray-200 p-4 mb-4 program-bar" data-deal-ids="' + esc(ids.join(',')) + '" data-program="' + esc(programName) + '">' +
     '<div class="text-sm font-semibold text-gray-800 mb-1">Program arrival details: ' + esc(programName) + '</div>' +
-    '<div class="text-xs text-gray-500 mb-3">Applies to all ' + ids.length + ' student' + (ids.length === 1 ? '' : 's') + ' on this tab and shows in their portal. Change one student in their row below.</div>' +
-    '<div class="flex flex-col md:flex-row gap-3 md:items-end">' + fields +
+    '<div class="text-xs text-gray-500 mb-3">Applies to all ' + ids.length + ' student' + (ids.length === 1 ? '' : 's') + ' on this tab and shows in their portal. Times are local time at the airport. To change one student, edit their row below.</div>' +
+    '<div class="flex flex-wrap gap-4 items-end">' + fields +
       '<button type="button" class="program-bar-apply px-4 py-2 bg-blue-600 text-white rounded-lg text-sm hover:bg-blue-700 whitespace-nowrap">Apply to all ' + ids.length + '</button>' +
-    '</div></div>';
+    '</div><div class="program-bar-msg text-xs text-red-700 mt-2"></div></div>';
 }
 
-function setDealValue(dealId, field, key, value) {
+function setDealValues(dealId, props) {
   var d = DEALS_BY_ID[dealId];
-  if (d) d[key] = value;
-  document.querySelectorAll('.arrival-input[data-deal-id="' + dealId + '"][data-field="' + field + '"]').forEach(function(inp) {
-    inp.value = value; inp.dataset.original = value;
+  if (!d) return;
+  ARRIVAL_COLS.forEach(function(col, ci) {
+    var touched = false;
+    col.props.forEach(function(p) { if (p.field in props) { d[p.key] = props[p.field]; touched = true; } });
+    if (!touched) return;
+    // Re-render this column's cell everywhere the student appears (All + program tab).
+    document.querySelectorAll('.arrival-cell[data-deal-id="' + dealId + '"][data-col="' + ci + '"]').forEach(function(td) {
+      td.innerHTML = arrivalControls(col, d, '', { cls: 'cell-input arrival-input' });
+    });
   });
 }
 
@@ -447,51 +534,66 @@ async function postUpdate(body) {
   return out;
 }
 
-async function saveArrivalCell(input) {
-  var val = input.value.trim();
-  if (val === (input.dataset.original || '')) return;
-  input.dataset.saving = 'true';
-  delete input.dataset.saved; delete input.dataset.error;
+function flash(el, state, ms) {
+  el.querySelectorAll('input').forEach(function(i) { delete i.dataset.saving; delete i.dataset.saved; delete i.dataset.error; if (state) i.dataset[state] = 'true'; });
+  if (state && ms) setTimeout(function() { flash(el, null); }, ms);
+}
+
+async function saveArrivalCell(td) {
+  var col = ARRIVAL_COLS[+td.dataset.col];
+  var d = DEALS_BY_ID[td.dataset.dealId] || {};
+  var next = readColumn(col, td);
+  if (next.error) {
+    // Window half-filled: wait until it's complete rather than saving half.
+    if (td.contains(document.activeElement)) return;
+    flash(td, 'error', 4000); showToast(next.error, 'error'); return;
+  }
+  if (sameValues(next, storedColumn(col, d))) return;
+  flash(td, 'saving');
   try {
-    await postUpdate({ dealId: input.dataset.dealId, field: input.dataset.field, value: val });
-    delete input.dataset.saving;
-    var col = ARRIVAL_COLS.filter(function(c) { return c.field === input.dataset.field; })[0];
-    setDealValue(input.dataset.dealId, input.dataset.field, col.key, val);
-    input.dataset.saved = 'true';
-    setTimeout(function() { delete input.dataset.saved; }, 1500);
+    await postUpdate({ dealId: td.dataset.dealId, properties: next });
+    setDealValues(td.dataset.dealId, next);
+    flash(td, 'saved', 1500);
   } catch (err) {
-    delete input.dataset.saving;
-    input.dataset.error = 'true';
+    flash(td, 'error', 4000);
     showToast('Save failed: ' + err.message, 'error');
-    setTimeout(function() { delete input.dataset.error; }, 4000);
   }
 }
 
 async function applyProgramBar(bar) {
   var ids = (bar.dataset.dealIds || '').split(',').filter(Boolean);
-  var changes = [];
-  bar.querySelectorAll('.program-bar-input').forEach(function(inp) {
-    var val = inp.value.trim();
-    var mixed = inp.dataset.mixed === '1';
-    // Unchanged and not mixed → nothing to do. Mixed and left blank → leave the
-    // individual values alone rather than wiping them.
-    if (mixed ? val === '' : val === (inp.dataset.common || '')) return;
-    changes.push({ inp: inp, field: inp.dataset.field, key: inp.dataset.key, value: val });
+  var msg = bar.querySelector('.program-bar-msg');
+  msg.textContent = '';
+  var props = {}, errors = [];
+  bar.querySelectorAll('.program-bar-col').forEach(function(box) {
+    var col = ARRIVAL_COLS[+box.dataset.col];
+    var next = readColumn(col, box);
+    if (next.error) { errors.push(col.label + ': ' + next.error); return; }
+    var blank = Object.keys(next).every(function(k) { return !next[k]; });
+    // Mixed + left blank → keep each student's own value.
+    if (box.dataset.mixed === '1' && blank) return;
+    var unchanged = ids.every(function(id) { return sameValues(next, storedColumn(col, DEALS_BY_ID[id] || {})); });
+    if (!unchanged) Object.assign(props, next);
   });
-  if (!changes.length) { showToast('Nothing to change', ''); return; }
-  var anyOverride = changes.some(function(c) {
-    return ids.some(function(id) { var d = DEALS_BY_ID[id]; return d && (d[c.key] || '') && (d[c.key] || '') !== c.value; });
+  if (errors.length) { msg.textContent = errors.join(' · '); return; }
+  if (!Object.keys(props).length) { showToast('Nothing to change', ''); return; }
+  var overrides = ids.some(function(id) {
+    var d = DEALS_BY_ID[id] || {};
+    return ARRIVAL_COLS.some(function(col) {
+      return col.props.some(function(p) {
+        if (!(p.field in props)) return false;
+        var cur = storedColumn(col, d)[p.field];
+        return cur && cur !== props[p.field];
+      });
+    });
   });
-  if (anyOverride && !window.confirm('Set this for all ' + ids.length + ' students in ' + bar.dataset.program + '? It replaces any values set for individual students.')) return;
+  if (overrides && !window.confirm('Set this for all ' + ids.length + ' students in ' + bar.dataset.program + '? It replaces values set for individual students.')) return;
   var btn = bar.querySelector('.program-bar-apply');
   btn.disabled = true; btn.textContent = 'Saving…';
   try {
-    for (var i = 0; i < changes.length; i++) {
-      var c = changes[i];
-      await postUpdate({ dealIds: ids, field: c.field, value: c.value });
-      ids.forEach(function(id) { setDealValue(id, c.field, c.key, c.value); });
-      c.inp.dataset.common = c.value; c.inp.dataset.mixed = '';
-    }
+    await postUpdate({ dealIds: ids, properties: props });
+    ids.forEach(function(id) { setDealValues(id, props); });
+    bar.querySelectorAll('.program-bar-col').forEach(function(box) { box.dataset.mixed = ''; var v = box.querySelector('.text-amber-700'); if (v) v.remove(); });
     showToast('Saved for ' + ids.length + ' students', 'success');
   } catch (err) {
     showToast('Save failed: ' + err.message, 'error');
@@ -501,20 +603,25 @@ async function applyProgramBar(bar) {
 }
 
 function attachArrivalListeners() {
-  document.querySelectorAll('.arrival-input').forEach(function(input) {
-    input.addEventListener('blur', function() { saveArrivalCell(this); });
-    input.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') { e.preventDefault(); this.blur(); }
-      if (e.key === 'Escape') { this.value = this.dataset.original || ''; this.blur(); }
-    });
-  });
   document.querySelectorAll('.program-bar-apply').forEach(function(btn) {
     btn.addEventListener('click', function() { applyProgramBar(btn.closest('.program-bar')); });
   });
-  document.querySelectorAll('.program-bar-input').forEach(function(inp) {
-    inp.addEventListener('keydown', function(e) {
-      if (e.key === 'Enter') { e.preventDefault(); applyProgramBar(inp.closest('.program-bar')); }
-    });
+  if (attachArrivalListeners.done) return;   // document-level listeners: once
+  attachArrivalListeners.done = true;
+  // Cells are re-rendered after saves, so listen at the document level.
+  document.addEventListener('change', function(e) {
+    var td = e.target.closest && e.target.closest('.arrival-cell');
+    if (td && e.target.type !== 'text') saveArrivalCell(td);
+  });
+  document.addEventListener('focusout', function(e) {
+    var td = e.target.closest && e.target.closest('.arrival-cell');
+    if (!td) return;
+    // Wait a tick: focus may just be moving to the next input in the same cell.
+    setTimeout(function() { if (!td.contains(document.activeElement)) saveArrivalCell(td); }, 0);
+  });
+  document.addEventListener('keydown', function(e) {
+    var td = e.target.closest && e.target.closest('.arrival-cell');
+    if (td && e.key === 'Enter') { e.preventDefault(); e.target.blur(); }
   });
 }
 
