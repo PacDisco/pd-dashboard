@@ -23,6 +23,14 @@
 - **Spend missing**: a note above the cards when a paid platform brought leads, or had spend in other months, but has no spend entered for a month.
 - **Ad spend** is entered per platform for the paid channels (`Paid Social · Meta`, `Paid Social · TikTok`, `Paid Search · Google Ads`, `Paid Search · Microsoft Ads`) and rolls up into the channel. Older unsplit `Paid Social` and `Paid Search` figures still count toward the channel total, and still appear as columns for ranges that have them.
 
+- **Export report**:
+  - **Page 1:** the overall headline and the months.
+  - **Page 2:** a **By source** summary table: sessions, leads, opportunities, sales and lead-to-sale conversion for each source, most sales first.
+  - **Then one page per source** that had leads, opportunities or sales, with the same four headline tiles and monthly table as page 1.
+  - When a comparison period is on, every page shows this period, prior and change.
+  - The report always uses the **real source**, whatever the on-screen switch shows.
+  - Offline Sources and AI Referrals show "n/a" for sessions, because HubSpot doesn't attribute visits to them.
+
 `sales-funnel-data` returns `bySource.real`, `bySource.market` and `bySource.platform`, each in the same shape as `bySource.hubspot`. It also returns `applicationsTotal`, plus `applications` in each `bySource` view.
 
 ## Lead Sources

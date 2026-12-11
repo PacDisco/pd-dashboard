@@ -676,10 +676,17 @@ const report = await page.evaluate(() => {
   return {
     text: el.innerText,
     hiddenOnScreen: getComputedStyle(el).display === "none",
-    tiles: [...el.querySelectorAll(".pr-kpi")].length,
-    deltas: [...el.querySelectorAll(".pr-kpi .pr-delta")].map((e) => e.innerText.trim()),
-    rows: [...el.querySelectorAll("tbody tr")].length,
-    totals: [...el.querySelectorAll("tr.total td.n")].map((e) => e.innerText.trim()),
+    // Page 1 is the sections directly under the report; source pages follow.
+    tiles: [...el.querySelectorAll(":scope > section .pr-kpi")].length,
+    deltas: [...el.querySelectorAll(":scope > section .pr-kpi .pr-delta")].map((e) => e.innerText.trim()),
+    rows: [...el.querySelectorAll(":scope > section tbody tr")].length,
+    totals: [...el.querySelectorAll(":scope > section tr.total td.n")].map((e) => e.innerText.trim()),
+    pages: [...el.querySelectorAll(".pr-page")].map((p) => ({
+      title: p.querySelector("h1").innerText.trim(),
+      sub: p.querySelector(".pr-period").innerText,
+      tiles: p.querySelectorAll(".pr-kpi").length,
+      salesTotal: [...p.querySelectorAll("tr.total td.n")].map((e) => e.innerText.trim()),
+    })),
   };
 });
 const screenDeltas = await page.evaluate(() =>
@@ -698,6 +705,29 @@ check("export: deltas match the dashboard badges",
 check("export: totals match the funnel payload",
   report.totals.includes(funnel.contacts.reduce((a, b) => a + b, 0).toLocaleString("en-NZ")),
   report.totals.join(" / "));
+check("export: a by-source summary page follows the headline", report.pages[0]?.title === "By source", report.pages[0]?.title);
+const realLabels = funnel.bySource.real.labels.filter((l) =>
+  ["contacts", "opportunities", "totalSales"].some((k) => (funnel.bySource.real[k][l] || []).some(Boolean)));
+const srcPages = report.pages.slice(1);
+check("export: one page per real source with leads, opps or sales",
+  srcPages.length === realLabels.length && realLabels.every((l) => srcPages.some((p) => p.title === l)),
+  `pages=${srcPages.map((p) => p.title)} labels=${realLabels}`);
+check("export: source pages say they're by real source", srcPages.every((p) => /by real source/.test(p.sub)));
+check("export: each source page has the four tiles", srcPages.every((p) => p.tiles === 4));
+const firstSrc = srcPages[0];
+if (firstSrc) {
+  const want = (funnel.bySource.real.totalSales[firstSrc.title] || []).reduce((a, b) => a + b, 0).toLocaleString("en-NZ");
+  check("export: a source page's sales total matches the real-source payload",
+    firstSrc.salesTotal.includes(want), `${firstSrc.title}: ${firstSrc.salesTotal} want ${want}`);
+}
+// The on-screen switch must not change the report: it's always real source.
+const afterSwitch = await page.evaluate(() => {
+  const before = state.costBasis; state.costBasis = "hubspot"; buildPrintReport();
+  const titles = [...document.querySelectorAll("#print-report .pr-page h1")].map((h) => h.innerText.trim());
+  state.costBasis = before; buildPrintReport(); return titles;
+});
+check("export: report stays on real source when the screen shows HubSpot",
+  JSON.stringify(afterSwitch) === JSON.stringify(report.pages.map((p) => p.title)));
 check("export: button enabled once data has loaded", !(await page.locator("#export").isDisabled()));
 
 // Ctrl/Cmd+P must produce the report too — an empty print container would
@@ -731,6 +761,10 @@ check("export: single-period report still carries the months",
   new RegExp(MONTHS.length > 0 ? "Total" : "").test(single));
 
 await page.screenshot({ path: join(here, "..", "marketing-performance-preview.png"), fullPage: true });
+await page.evaluate(() => buildPrintReport());
+await page.emulateMedia({ media: "print" });
+if (process.env.REPORT_PDF) await page.pdf({ path: process.env.REPORT_PDF, format: "A4", printBackground: true });
+await page.emulateMedia({ media: "screen" });
 console.log("\n  screenshot → marketing-performance-preview.png");
 
 // One more with the spreadsheet view open, since that layout is the thing

@@ -277,6 +277,8 @@
        stranded at the foot of one. */
     #print-report tr { break-inside: avoid; }
     #print-report thead { display: table-header-group; }
+    #print-report .pr-page { break-before: page; }
+    #print-report .pr-note { font-size: 8pt; color: #8a8880; margin: -8px 0 0; }
     #print-report .pr-foot { margin-top: 14px; padding-top: 7px; border-top: 1px solid #e4e3de; font-size: 7.5pt; color: #8a8880; }
   }
 </style>
@@ -304,7 +306,7 @@
     <button class="pill" data-preset="3">Last 3 months</button>
     <button class="primary" id="refresh">Apply</button>
     <button class="ghost" id="export" disabled
-      title="Build a one-page report of the figures currently on screen and open the print dialog">Export report</button>
+      title="Build a report of the figures currently on screen — overall, then one page per source — and open the print dialog">Export report</button>
   </section>
 
   <section class="ranges" id="compare-row">
@@ -1520,7 +1522,9 @@ function emptySpend(months) {
 /* ============================================================
    Export report
    ------------------------------------------------------------
-   Builds the printable one-pager from the data already in state —
+   Builds the printable report from the data already in state: page 1 is
+   the headline and months for everything, page 2 is a by-source summary,
+   then one page per source with the same headline and months —
    no refetch, so what prints is exactly the window on screen,
    including whichever comparison period is selected.
 
@@ -1553,16 +1557,37 @@ function atIndex(arr, i) {
   return Number.isFinite(Number(v)) ? Number(v) : null;
 }
 
-function buildPrintReport() {
-  const f = state.funnel;
-  if (!f) return false;
-  const B = state.funnelB;
-  const months = f.months || [];
-  const cmp = !!B;
+/* The four print metrics for one source, as monthly arrays — the same series
+   the top-level figures use, always by real source (the report doesn't follow
+   the on-screen switch). Sessions join by channel name; Offline Sources and
+   AI Referrals have none by definition. */
+const reportBasis = (funnel) => funnel.bySource.real || funnel.bySource.hubspot;
+function sourceSeries(funnel, label) {
+  const src = reportBasis(funnel);
+  const blank = (funnel.months || []).map(() => 0);
+  return {
+    // null = not applicable (prints "n/a"), unlike a channel that had none.
+    traffic: SESSIONS_UNAVAILABLE_FOR.has(label) ? null : (funnel.trafficByChannel || {})[label] || blank,
+    contacts: src.contacts[label] || blank,
+    opportunities: src.opportunities[label] || blank,
+    totalSales: src.totalSales[label] || blank,
+  };
+}
 
+/* Headline tiles + monthly table for one set of series. Page 1 passes the
+   whole funnel; each source page passes sourceSeries(). */
+function printBlock(A, Bs, months, cmp) {
+  const na = (m) => A[m.key] === null;
+  const naCells = (n) => '<td class="n prior">n/a</td>'.repeat(n);
   const kpis = PRINT_METRICS.map((m) => {
-    const a = sum(f[m.key]);
-    const b = cmp ? sum(B[m.key]) : null;
+    if (na(m)) return `
+      <div class="pr-kpi">
+        <div class="k-label">${esc(m.label)}</div>
+        <div class="k-value">n/a</div><div></div>
+        <div class="k-sub">${esc(m.sub)}</div>
+      </div>`;
+    const a = sum(A[m.key]);
+    const b = cmp ? sum(Bs[m.key]) : null;
     const c = cmp ? changeOf(a, b) : null;
     return `
       <div class="pr-kpi">
@@ -1582,9 +1607,10 @@ function buildPrintReport() {
 
   const bodyRows = months.map((ym, i) => {
     const cells = PRINT_METRICS.map((m) => {
-      const a = atIndex(f[m.key], i) || 0;
+      if (na(m)) return naCells(cmp ? 3 : 1);
+      const a = atIndex(A[m.key], i) || 0;
       if (!cmp) return `<td class="n">${int(a)}</td>`;
-      const b = atIndex(B[m.key], i);
+      const b = atIndex(Bs[m.key], i);
       const c = b == null ? null : changeOf(a, b);
       return `<td class="n">${int(a)}</td>`
         + `<td class="n prior">${b == null ? '—' : int(b)}</td>`
@@ -1594,9 +1620,10 @@ function buildPrintReport() {
   }).join('');
 
   const totalCells = PRINT_METRICS.map((m) => {
-    const a = sum(f[m.key]);
+    if (na(m)) return naCells(cmp ? 3 : 1);
+    const a = sum(A[m.key]);
     if (!cmp) return `<td class="n">${int(a)}</td>`;
-    const b = sum(B[m.key]);
+    const b = sum(Bs[m.key]);
     const c = changeOf(a, b);
     return `<td class="n">${int(a)}</td><td class="n prior">${int(b)}</td>`
       + `<td class="d ${c.cls}">${c.text}</td>`;
@@ -1606,13 +1633,7 @@ function buildPrintReport() {
     ? 'Each metric shows this period, the comparison period, and the change. Months align by position, not by calendar date.'
     : 'Monthly figures across the selected range.';
 
-  els.printReport.innerHTML = `
-    <div class="pr-head">
-      <h1>Marketing Performance${cmp ? ' — Period on Period' : ''}</h1>
-      <p class="pr-period">Pacific Discovery · ${esc(periodLabel(months))}${
-        cmp ? ` compared with ${esc(periodLabel(B.months))}` : ''}</p>
-    </div>
-
+  return `
     <section>
       <h2>Headline</h2>
       <div class="pr-kpis">${kpis}</div>
@@ -1631,9 +1652,85 @@ function buildPrintReport() {
           <tr class="total"><th scope="row">Total</th>${totalCells}</tr>
         </tbody>
       </table>
-    </section>
+    </section>`;
+}
 
-    <div class="pr-foot">${new Date().toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' })}</div>`;
+/* The sources that get a page: anything that produced a lead, opportunity or
+   sale in either period, most sales first. A channel with sessions only is in
+   the summary table but doesn't get a page of zeros. */
+function printSources(f, B) {
+  const labels = new Set([...(reportBasis(f).labels || []), ...(B ? reportBasis(B).labels || [] : [])]);
+  const total = (fun, label) => {
+    const s = sourceSeries(fun, label);
+    return { leads: sum(s.contacts), opps: sum(s.opportunities), sales: sum(s.totalSales), sessions: sum(s.traffic || []) };
+  };
+  return [...new Set([...labels, ...Object.keys(f.trafficByChannel || {})])]
+    .map((label) => ({ label, a: total(f, label), b: B ? total(B, label) : null }))
+    .filter((r) => r.a.leads || r.a.opps || r.a.sales || r.a.sessions || (r.b && (r.b.leads || r.b.opps || r.b.sales)))
+    .sort((x, y) => (y.a.sales - x.a.sales) || (y.a.opps - x.a.opps) || (y.a.leads - x.a.leads) || (y.a.sessions - x.a.sessions));
+}
+
+function buildPrintReport() {
+  const f = state.funnel;
+  if (!f) return false;
+  const B = state.funnelB;
+  const months = f.months || [];
+  const cmp = !!B;
+  const basisName = f.bySource.real ? 'real source' : 'HubSpot Original Source';
+  const period = `Pacific Discovery · ${esc(periodLabel(months))}${cmp ? ` compared with ${esc(periodLabel(B.months))}` : ''}`;
+  const foot = `<div class="pr-foot">${new Date().toLocaleDateString('en-NZ', { day: 'numeric', month: 'long', year: 'numeric' })}</div>`;
+
+  const sources = printSources(f, B);
+  const naCells = (n) => '<td class="n prior">n/a</td>'.repeat(n);
+  const pct = (a, b) => (b ? `${Math.round((a / b) * 1000) / 10}%` : '—');
+  const sumKeys = [['sessions', 'Sessions'], ['leads', 'Leads'], ['opps', 'Opportunities'], ['sales', 'Sales']];
+  const summaryRows = sources.map((r) => `<tr><th scope="row">${esc(r.label)}</th>${sumKeys.map(([k]) => {
+    const a = r.a[k];
+    if (k === 'sessions' && SESSIONS_UNAVAILABLE_FOR.has(r.label)) return naCells(cmp ? 3 : 1);
+    if (!cmp) return `<td class="n">${int(a)}</td>`;
+    const c = changeOf(a, r.b[k]);
+    return `<td class="n">${int(a)}</td><td class="n prior">${int(r.b[k])}</td><td class="d ${c.cls}">${c.text}</td>`;
+  }).join('')}<td class="n">${pct(r.a.sales, r.a.leads)}</td></tr>`).join('');
+
+  const pages = sources.filter((r) => r.a.leads || r.a.opps || r.a.sales || (r.b && (r.b.leads || r.b.opps || r.b.sales)))
+    .map((r) => `
+    <div class="pr-page">
+      <div class="pr-head">
+        <h1>${esc(r.label)}</h1>
+        <p class="pr-period">${period} · by ${basisName}</p>
+      </div>
+      ${printBlock(sourceSeries(f, r.label), cmp ? sourceSeries(B, r.label) : null, months, cmp)}
+      ${SESSIONS_UNAVAILABLE_FOR.has(r.label) ? '<p class="pr-note">Sessions are website visits. HubSpot doesn’t attribute visits to this source, so it has no session count.</p>' : ''}
+      ${foot}
+    </div>`).join('');
+
+  els.printReport.innerHTML = `
+    <div class="pr-head">
+      <h1>Marketing Performance${cmp ? ' — Period on Period' : ''}</h1>
+      <p class="pr-period">${period}</p>
+    </div>
+    ${printBlock(f, B, months, cmp)}
+    ${foot}
+
+    ${sources.length ? `
+    <div class="pr-page">
+      <div class="pr-head">
+        <h1>By source</h1>
+        <p class="pr-period">${period} · by ${basisName}</p>
+      </div>
+      <section>
+        <table>
+          <caption>Totals for the period, most sales first. Each source with leads, opportunities or sales has its own page after this one. Sessions are website visits by channel.</caption>
+          <thead>
+            <tr><th${cmp ? ' rowspan="2"' : ''}>Source</th>${sumKeys.map(([, l]) => `<th colspan="${cmp ? 3 : 1}">${l}</th>`).join('')}<th${cmp ? ' rowspan="2"' : ''}>Lead → sale</th></tr>
+            ${cmp ? `<tr>${sumKeys.map(() => '<th>This</th><th>Prior</th><th>&Delta;</th>').join('')}</tr>` : ''}
+          </thead>
+          <tbody>${summaryRows}</tbody>
+        </table>
+      </section>
+      ${foot}
+    </div>
+    ${pages}` : ''}`;
   return true;
 }
 
