@@ -165,6 +165,18 @@ dialog::backdrop{background:rgba(20,30,35,.45)}
 .pick__n{font-weight:700;color:var(--teal);min-width:14px}
 .pick .spacer{flex:1}
 .picks__empty{font-size:13px;color:var(--muted);padding:4px 0}
+/* result page preview */
+.pv-list{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding-top:12px;border-top:1px solid var(--line)}
+.pv-list .lbl{font-size:12px;font-weight:600;color:var(--ink);margin-right:4px}
+.pv-list .help{font-size:12px;color:var(--muted);flex-basis:100%}
+dialog.dlg--wide{max-width:1180px;width:calc(100% - 32px)}
+.pv-tabs{display:flex;gap:4px;flex-wrap:wrap;margin-top:8px}
+.pv-tabs button{border:1px solid var(--line);background:#fff;border-radius:999px;padding:3px 11px;font-size:12px;cursor:pointer;color:var(--muted)}
+.pv-tabs button[aria-selected=true]{background:var(--teal);border-color:var(--teal);color:#fff}
+.pv-note{padding:8px 20px;font-size:12px;color:var(--muted);background:#fafbfb;border-bottom:1px solid var(--line)}
+.pv-stage{background:#e9eef0;padding:14px;height:72vh;overflow:auto}
+.pv-frame{display:block;margin:0 auto;border:0;background:#f4f6f7;height:100%;width:100%;border-radius:10px;box-shadow:0 2px 14px rgba(0,0,0,.08)}
+.pv-frame--phone{width:390px;max-width:100%}
 .chan{display:inline-block;font-size:12px;border-radius:999px;padding:2px 9px;background:var(--soft);color:var(--teal-dk);font-weight:600}
 </style>
 </head>

@@ -5,7 +5,7 @@
 // them after Publish. Until the first publish, pd-apply serves the quiz that
 // ships with it (the same one "Set up the quiz" starts from).
 
-import { esc } from '/apply-form/form-kit.mjs';
+import { esc, safeHtml } from '/apply-form/form-kit.mjs';
 import { lintQuiz, scoreQuiz } from '/apply-form/quiz-kit.mjs';
 import { classify } from '/apply-form/attribution-kit.mjs';
 import { stripProgramsBlock, composeResultHtml, convertLegacyPrograms, hasLegacyPrograms, lintResultPrograms, programUrl, DEFAULT_PROGRAMS_HEADING } from '/apply-form/quiz-programs.mjs';
@@ -17,7 +17,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const S = { user: null, form: null, draft: null, rev: 0, lint: [], applySite: null, tab: 'questions', open: new Set(), hubspot: null,
   saveTimer: null, saving: false, dirty: false, saveError: null, resp: { q: '', list: [] },
-  programs: null, programsWarning: null, programsLoading: null, legacyNote: null };
+  programs: null, programsWarning: null, programsLoading: null, legacyNote: null, pv: null };
 
 async function api(method, params = {}, body) {
   const qs = new URLSearchParams({ form: 'quiz', ...params }).toString();
@@ -33,7 +33,7 @@ function toast(html, ms = 4000) {
   document.body.appendChild(el); setTimeout(() => el.remove(), ms);
 }
 function notice(kind, html) { $('#notices').innerHTML = html ? `<div class="notice notice--${kind}">${html}</div>` : ''; }
-function openDialog(html) { const d = $('#dlg'); d.innerHTML = html; d.showModal(); return d; }
+function openDialog(html) { const d = $('#dlg'); d.innerHTML = html; if (!d.open) d.showModal(); return d; }
 function confirmDialog(title, body, okLabel = 'Yes, continue', danger = true) {
   return new Promise((resolve) => {
     const d = openDialog(`<div class="dlg-head"><h2 class="serif">${esc(title)}</h2></div><div class="dlg-body"><p>${esc(body)}</p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn ${danger ? 'btn--danger' : 'btn--primary'}" data-ok>${esc(okLabel)}</button></div></div>`);
@@ -264,6 +264,94 @@ function syncResultHtml(a, body = stripProgramsBlock(a.html)) {
 }
 const STATUS_LABEL = { live: 'Live', changes: 'Live', draft: 'Not published yet', none: 'No program page yet' };
 
+// ── result page preview ─────────────────────────────────────────────────────
+// Shows a result exactly as visitors see it at the end of the quiz, built from
+// the DRAFT (so unpublished edits show). The CSS is the result-page subset of
+// pd-apply's public/quiz.html — keep it in step if that page is restyled.
+// "Open live page" goes to pd-apply's /quiz?preview=1&result=<key>, which
+// shows the PUBLISHED version and sends nothing.
+const LIVE_RESULT_CSS = `
+:root{--topaz:#55bbd2;--teal:#288195;--teal-dk:#1f6b7c;--green:#81c243;--green-dk:#4f7f22;--ink:#212121;--body:#4a4a4a;--muted:#5f666b;--line:#e1e6e8;--bg:#f4f6f7;--card:#fff;--soft:#eef6f8;--ok:#3c6b14;--ok-bg:#e9f5dd}
+*{box-sizing:border-box}html,body{margin:0}
+body{font-family:Poppins,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--body);background:var(--bg);font-size:16px;line-height:1.55;-webkit-font-smoothing:antialiased}
+a{color:var(--teal)}h1,h2,h3{color:var(--ink);margin:0}
+.serif{font-family:'DM Serif Display',Georgia,serif;font-weight:400}
+.top{background:var(--teal);color:#fff}
+.top__in{max-width:880px;margin:0 auto;padding:18px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.top img{height:34px;width:auto;display:block}.top a,.top span{color:#fff;font-size:14px;text-decoration:none;opacity:.9}
+.wrap{max-width:880px;margin:0 auto;padding:22px 16px 64px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:28px 28px 24px;box-shadow:0 1px 2px rgba(0,0,0,.03)}
+@media (max-width:600px){.card{padding:20px 16px;border-radius:12px}}
+.card h1{font-size:34px;line-height:1.15;margin-bottom:8px}
+@media (max-width:600px){.card h1{font-size:28px}}
+.actions{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-top:8px;padding-top:20px;border-top:1px solid var(--line)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:50px;padding:0 26px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink);font:inherit;font-weight:600;cursor:pointer;text-decoration:none}
+.btn--primary{background:var(--teal);border-color:var(--teal);color:#fff}
+.link{background:none;border:0;padding:0;color:var(--teal);font:inherit;font-size:14px;text-decoration:underline}
+.result-badge{display:inline-flex;padding:5px 14px;border-radius:999px;background:var(--ok-bg);color:var(--ok);font-weight:600;font-size:13px;margin:0 0 10px}
+.result h1{font-size:38px}.result .body{font-size:17px}.result .body p{margin:0 0 14px}
+.foot{max-width:880px;margin:0 auto;padding:0 16px 40px;font-size:13px;color:var(--muted);text-align:center}`;
+
+const liveResultUrl = (key) => (S.applySite ? `${S.applySite}/quiz?preview=1&result=${encodeURIComponent(key)}` : null);
+
+/** The full result page for one result, as an iframe srcdoc. */
+function resultPageDoc(a) {
+  const st = S.draft.settings || {};
+  const site = S.applySite || '';
+  const cta = a.ctaUrl || '/';
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<base href="${esc(site ? `${site}/` : '')}" target="_blank">
+<link href="https://fonts.googleapis.com/css2?family=DM+Serif+Display&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>${LIVE_RESULT_CSS}</style></head><body>
+<header class="top"><div class="top__in">${site ? `<img src="${esc(site)}/pacific-discovery-logo.png" alt="Pacific Discovery" width="142" height="34">` : '<strong>Pacific Discovery</strong>'}<span>Questions? info@pacificdiscovery.org</span></div></header>
+<main class="wrap"><section class="card"><div class="result">
+  <span class="result-badge">Alex, your result</span>
+  <h1 class="serif">${esc(a.headline || a.name || 'Thanks!')}</h1>
+  <div class="body">${safeHtml(a.html || '') || '<p style="color:#9aa1a5"><em>No result text yet.</em></p>'}</div>
+  <div class="actions"><span class="link">Retake the quiz</span>
+    <span style="display:flex;gap:10px;flex-wrap:wrap">
+      ${st.secondaryCtaUrl ? `<a class="btn" href="${esc(st.secondaryCtaUrl)}">${esc(st.secondaryCtaLabel || 'Talk to an advisor')}</a>` : ''}
+      <a class="btn btn--primary" href="${esc(cta)}">${esc(a.ctaLabel || 'Start your application')} →</a>
+    </span></div>
+</div></section></main>
+<p class="foot">Pacific Discovery · We use your answers to recommend programs and to follow up about your gap year.</p>
+</body></html>`;
+}
+
+/** Open the result page preview at result i (arrows / tabs switch results). */
+function previewResult(i, width = 'desktop') {
+  const list = archs();
+  if (!list.length) return;
+  i = Math.max(0, Math.min(list.length - 1, i));
+  const a = list[i];
+  const live = liveResultUrl(a.key);
+  const unpublished = !S.form?.publishedRev || S.form?.changes || S.dirty;
+  const d = openDialog(`<div class="dlg-head"><div style="min-width:0"><h2 class="serif">Result page — ${esc(a.name)}</h2>
+      <div class="pv-tabs" role="tablist">${list.map((x, k) => `<button type="button" role="tab" data-pv="${k}" aria-selected="${k === i}">${esc(x.name || x.key)}</button>`).join('')}</div></div>
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">
+      <div class="seg" role="group" aria-label="Width"><button type="button" data-w="desktop" aria-pressed="${width === 'desktop'}">Desktop</button><button type="button" data-w="phone" aria-pressed="${width === 'phone'}">Phone</button></div>
+      <button class="btn btn--icon btn--sm" type="button" data-prev title="Previous result"${i === 0 ? ' disabled' : ''}>←</button><button class="btn btn--icon btn--sm" type="button" data-next title="Next result"${i === list.length - 1 ? ' disabled' : ''}>→</button>
+      ${live ? `<a class="btn btn--sm" href="${esc(live)}" target="_blank" rel="noopener" title="The published version on the live site — nothing is saved or sent">Open live page ↗</a>` : ''}
+      <button class="btn btn--sm" type="button" data-x>Close</button></div></div>
+    <div class="pv-note">Showing this draft, with a sample name. ${unpublished ? '<strong>You have unpublished changes</strong> — the live page shows them after you publish.' : 'Same as the live page.'}</div>
+    <div class="pv-stage"><iframe class="pv-frame pv-frame--${width}" title="Result page preview: ${esc(a.name)}" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe></div>`);
+  d.classList.add('dlg--wide');
+  d.querySelector('iframe').srcdoc = resultPageDoc(a);
+  d.querySelector('[data-x]').onclick = () => d.close();
+  d.querySelector('[data-prev]').onclick = () => previewResult(i - 1, width);
+  d.querySelector('[data-next]').onclick = () => previewResult(i + 1, width);
+  $$('[data-pv]', d).forEach((b) => { b.onclick = () => previewResult(Number(b.dataset.pv), width); });
+  $$('[data-w]', d).forEach((b) => { b.onclick = () => previewResult(i, b.dataset.w); });
+  S.pv = { i, width };
+  d.addEventListener('close', () => { d.classList.remove('dlg--wide'); S.pv = null; }, { once: true });
+}
+// ← / → switch results while the preview is open.
+document.addEventListener('keydown', (e) => {
+  if (!S.pv || !$('#dlg').open || e.target.closest?.('input,textarea,select')) return;
+  if (e.key === 'ArrowLeft' && S.pv.i > 0) { e.preventDefault(); previewResult(S.pv.i - 1, S.pv.width); }
+  if (e.key === 'ArrowRight' && S.pv.i < archs().length - 1) { e.preventDefault(); previewResult(S.pv.i + 1, S.pv.width); }
+});
+
 // Program pages offered in the picker: everything in Program Pages, plus the
 // starter list for programs nobody has built a page for yet.
 async function loadPrograms() {
@@ -313,8 +401,10 @@ function renderResults() {
     <div class="panel"><h2 class="serif">Results</h2><p class="sub">What visitors see after the quiz. Paste each result's text into its box — plain text is fine (a blank line starts a new paragraph); simple HTML like &lt;strong&gt; and links also work. Then pick the programs to recommend — they're listed under the text as links to their program pages. <strong>Order matters:</strong> when two results tie, the one higher in this list wins.</p>
       ${S.programsWarning ? `<div class="lint lint--warn">${esc(S.programsWarning)}</div>` : ''}
       ${legacy ? `<div class="lint lint--warn" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap"><span style="flex:1;min-width:240px">Some results still name their programs in a “Programs to look at:” sentence. Turn those into picked programs with links?</span><button class="btn btn--sm btn--primary" type="button" id="convert-legacy">Link those programs</button></div>` : ''}
-      ${S.legacyNote ? `<div class="lint lint--warn">${S.legacyNote}</div>` : ''}</div>
+      ${S.legacyNote ? `<div class="lint lint--warn">${S.legacyNote}</div>` : ''}
+      ${archs().length ? `<div class="pv-list"><span class="lbl">View the result pages</span>${archs().map((a, i) => `<button class="btn btn--sm" type="button" data-pvopen="${i}">${esc(a.name || a.key)}</button>`).join('')}${S.applySite ? `<span class="help">Previews show your draft. Each preview also links to the live page.</span>` : ''}</div>` : ''}</div>
     ${archs().map((a, i) => `<div class="qcard" data-ai="${i}"><div class="qcard__head"><span class="n">${i + 1}</span><span class="t">${esc(a.name)}</span><span class="reach">up to ${mp[a.key] || 0} pts · key <code>${esc(a.key)}</code></span>
+      <button class="btn btn--sm" type="button" data-preview title="See this result page as visitors see it">View page</button>
       <button class="btn btn--icon btn--sm" data-up${i === 0 ? ' disabled' : ''}>↑</button><button class="btn btn--icon btn--sm" data-down>↓</button><button class="btn btn--icon btn--sm btn--danger" data-del>✕</button></div>
       <div class="qcard__body"><div class="row2"><div class="field"><label>Name</label><input type="text" data-k="name" value="${esc(a.name)}"></div><div class="field"><label>Heading on the result page</label><input type="text" data-k="headline" value="${esc(a.headline || '')}"></div></div>
       <div class="field"><label>Result text</label><textarea rows="7" data-k="html">${esc(stripProgramsBlock(a.html))}</textarea></div>
@@ -323,8 +413,10 @@ function renderResults() {
       <div class="field" style="max-width:360px"><label>Value saved to HubSpot (“PD quiz result”)</label><input type="text" data-k="hubspotValue" value="${esc(a.hubspotValue || a.name)}"></div></div></div>`).join('')}
     <div class="acts"><button class="btn" id="adda">+ Add a result</button></div></div>`;
   renderLint();
+  $$('[data-pvopen]').forEach((b) => { b.onclick = () => previewResult(Number(b.dataset.pvopen)); });
   $$('[data-ai]').forEach((card) => {
     const i = Number(card.dataset.ai); const list = S.draft.archetypes; const a = list[i];
+    card.querySelector('[data-preview]').onclick = () => previewResult(i);
     $$('[data-k]', card).forEach((el) => el.addEventListener('input', () => {
       if (el.dataset.k === 'html') syncResultHtml(a, el.value);
       else a[el.dataset.k] = el.value;
@@ -426,7 +518,7 @@ async function renderResponses() {
       const c = classify(x.attribution?.first || x.attribution || {});
       const hs = x.sync?.hubspot;
       return `<tr data-id="${x.id}"><td>${new Date(x.created_at).toLocaleString()}</td><td><div class="nm">${esc(`${x.first_name || ''} ${x.last_name || ''}`.trim() || '—')}</div><div class="em">${esc(x.email)}</div></td>
-        <td>${esc(nameOf(x.archetype))}</td><td><span class="chan">${esc(c.channel)}</span><div class="em">${esc([c.source, c.campaign].filter(Boolean).join(' › '))}</div></td>
+        <td>${S.draft?.archetypes?.some((a) => a.key === x.archetype) ? `<button class="btn--link" type="button" data-pvres title="View this result page">${esc(nameOf(x.archetype))}</button>` : esc(nameOf(x.archetype))}</td><td><span class="chan">${esc(c.channel)}</span><div class="em">${esc([c.source, c.campaign].filter(Boolean).join(' › '))}</div></td>
         <td>${hs?.ok ? `<span class="chip chip--live">Synced</span>${x.sync?.form?.ok ? '' : ' <span class="chip chip--changes" title="Not submitted to the HubSpot form — Original Source may say Offline">no form</span>'}` : hs ? `<span class="chip chip--bad" title="${esc(hs.error || '')}">Failed</span>` : '<span class="chip chip--draft">Pending</span>'}
           ${x.hubspot_contact_id ? ` <a href="https://app.hubspot.com/contacts/3855728/record/0-1/${esc(x.hubspot_contact_id)}" target="_blank" rel="noopener">open ↗</a>` : ''}</td>
         <td><button class="btn btn--sm" data-view>Answers</button> <button class="btn btn--sm" data-resync>Resend</button></td></tr>`;
@@ -434,6 +526,7 @@ async function renderResponses() {
   $$('tr[data-id]').forEach((tr) => {
     const x = r.list.find((y) => y.id === tr.dataset.id);
     tr.querySelector('[data-view]').onclick = () => showResponse(x);
+    tr.querySelector('[data-pvres]')?.addEventListener('click', () => previewResult(archs().findIndex((a) => a.key === x.archetype)));
     tr.querySelector('[data-resync]').onclick = async (e) => {
       e.target.disabled = true;
       try { const o = await api('POST', {}, { action: 'quiz-resync', id: x.id }); toast(o.result?.error ? `HubSpot: ${esc(o.result.error)}` : 'Sent to HubSpot again.'); renderResponses(); }
