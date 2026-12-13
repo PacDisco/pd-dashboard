@@ -217,6 +217,8 @@ export default async (req, context, deps = {}) => {
       case "discard": return await discard(user, fid);
       case "restore": return await restore(body, user, fid);
       case "quiz-resync": return await quizResync(body);
+      case "quiz-email-test": return await quizEmail("email-test", { schema: body.draft, archetype: body.archetype, to: user.email, firstName: String(user.name || "").split(/\s+/)[0] || "" });
+      case "quiz-email-resend": return await quizEmail("email-send", { id: body.id });
       case "referral-resync": return await referralResync(body);
       case "referral-hubspot-setup": return await referralHubspotSetup(user);
       case "referral-links-settings": return await referralLinksSettings(body, user);
@@ -667,6 +669,23 @@ async function listQuizResponses(url) {
   }
   const counts = await db()`SELECT archetype, count(*)::int AS n FROM quiz_responses GROUP BY archetype`;
   return { responses: rows, counts: Object.fromEntries(counts.map((c) => [c.archetype, c.n])) };
+}
+
+/** Result email actions, carried out by pd-apply (it holds the mailbox): a test copy of the draft, or "send again". */
+async function quizEmail(route, payload) {
+  const site = applySite();
+  if (!site || !process.env.APPLY_SERVICE_KEY) return json({ error: "Set APPLY_SITE_URL and APPLY_SERVICE_KEY on the dashboard site." }, 500);
+  if (route === "email-test" && (!payload.schema || payload.schema.kind !== "quiz")) return json({ error: "Send the quiz draft." }, 400);
+  if (route === "email-send" && !/^[0-9a-f-]{36}$/i.test(String(payload.id || ""))) return json({ error: "Unknown response." }, 400);
+  const r = await fetch(`${site}/api/quiz/${route}`, { method: "POST", headers: { "Content-Type": "application/json", "x-apply-key": process.env.APPLY_SERVICE_KEY }, body: JSON.stringify(payload) });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 404) return json({ error: "The apply site doesn't have the result email yet — upload the pd-application-flow changes first." }, 502);
+  if (!r.ok) return json({ error: data.error || `pd-apply returned ${r.status}` }, r.status === 422 || r.status === 409 ? r.status : 502);
+  if (route === "email-send") {
+    const [row] = await db().query(`SELECT sync FROM quiz_responses WHERE id = $1`, [payload.id]);
+    return json({ ok: true, ...data, sync: row?.sync || null });
+  }
+  return json({ ok: true, ...data });
 }
 
 async function quizResync({ id }) {

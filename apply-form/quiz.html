@@ -14,6 +14,7 @@
   --line:#e1e6e8;--bg:#f4f6f7;--panel:#fff;--soft:#eef6f8;--warn:#8a4b00;--warn-bg:#fff4e0;--bad:#a8321d;--bad-bg:#fdecea;--ok:#3c6b14;--ok-bg:#e9f5dd;
 }
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%}
 body{display:flex;flex-direction:column;height:100vh;font-family:Poppins,system-ui,sans-serif;color:var(--body);background:var(--bg);font-size:14px;line-height:1.5}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -165,6 +166,29 @@ dialog::backdrop{background:rgba(20,30,35,.45)}
 .pick__n{font-weight:700;color:var(--teal);min-width:14px}
 .pick .spacer{flex:1}
 .picks__empty{font-size:13px;color:var(--muted);padding:4px 0}
+/* result email */
+.em-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
+@media (max-width:1100px){.em-grid{grid-template-columns:1fr}}
+.em-preview{position:sticky;top:12px}
+.em-preview .panel{padding:0;overflow:hidden}
+.em-preview .em-meta{padding:12px 16px;border-bottom:1px solid var(--line);font-size:13px;display:grid;gap:4px}
+.em-preview .em-meta b{color:var(--ink);font-weight:600}
+.em-preview iframe{display:block;width:100%;height:calc(100vh - 340px);min-height:380px;border:0;background:#f4f6f7}
+.em-preview .em-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 16px;border-top:1px solid var(--line);background:#fafbfb}
+.em-chips{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0 6px}
+.em-chips button{border:1px dashed #b9c4c8;background:#f6f9fa;border-radius:6px;padding:2px 8px;font-size:12px;font-family:ui-monospace,Menlo,monospace;cursor:pointer;color:var(--teal-dk,#1f6b7c)}
+.em-chips button:hover{border-style:solid;background:#eef6f8}
+.em-switch{display:flex;gap:12px;align-items:center;padding:12px 14px;border-radius:10px;border:1px solid var(--line);background:#fafbfb;margin-bottom:14px}
+.em-switch.on{background:#eef7e6;border-color:#cfe5bb}
+.em-switch strong{display:block;color:var(--ink)}
+.em-res{border:1px solid var(--line);border-radius:10px;margin-bottom:10px;background:#fff}
+.em-res summary{cursor:pointer;padding:10px 14px;display:flex;gap:10px;align-items:center;font-weight:600;color:var(--ink);list-style:none}
+.em-res summary::-webkit-details-marker{display:none}
+.em-res summary::before{content:'▸';color:var(--muted);transition:transform .15s}
+.em-res[open] summary::before{transform:rotate(90deg)}
+.em-res summary .tag{margin-left:auto;font-weight:400;font-size:12px;color:var(--muted)}
+.em-res .inner{padding:0 14px 12px}
+.em-res.sel{border-color:var(--teal);box-shadow:0 0 0 1px var(--teal)}
 /* result page preview */
 .pv-list{display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding-top:12px;border-top:1px solid var(--line)}
 .pv-list .lbl{font-size:12px;font-weight:600;color:var(--ink);margin-right:4px}
@@ -196,6 +220,7 @@ dialog.dlg--wide{max-width:1180px;width:calc(100% - 32px)}
 <nav class="tabs" role="tablist" aria-label="Sections">
   <button role="tab" data-tab="questions" aria-selected="true">Questions &amp; scoring</button>
   <button role="tab" data-tab="results" aria-selected="false">Results</button>
+  <button role="tab" data-tab="email" aria-selected="false">Result email</button>
   <button role="tab" data-tab="settings" aria-selected="false">Settings &amp; HubSpot</button>
   <button role="tab" data-tab="responses" aria-selected="false">Responses</button>
 </nav>

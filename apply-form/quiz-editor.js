@@ -6,7 +6,7 @@
 // ships with it (the same one "Set up the quiz" starts from).
 
 import { esc, safeHtml } from '/apply-form/form-kit.mjs';
-import { lintQuiz, scoreQuiz } from '/apply-form/quiz-kit.mjs';
+import { lintQuiz, scoreQuiz, renderResultEmail, resultEmailSettings, DEFAULT_RESULT_EMAIL, RESULT_EMAIL_PLACEHOLDERS } from '/apply-form/quiz-kit.mjs';
 import { classify } from '/apply-form/attribution-kit.mjs';
 import { stripProgramsBlock, composeResultHtml, convertLegacyPrograms, hasLegacyPrograms, lintResultPrograms, programUrl, DEFAULT_PROGRAMS_HEADING } from '/apply-form/quiz-programs.mjs';
 
@@ -17,7 +17,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const clone = (x) => JSON.parse(JSON.stringify(x));
 const S = { user: null, form: null, draft: null, rev: 0, lint: [], applySite: null, tab: 'questions', open: new Set(), hubspot: null,
   saveTimer: null, saving: false, dirty: false, saveError: null, resp: { q: '', list: [] },
-  programs: null, programsWarning: null, programsLoading: null, legacyNote: null, pv: null };
+  programs: null, programsWarning: null, programsLoading: null, legacyNote: null, pv: null, emailKey: null, emailTimer: null };
 
 async function api(method, params = {}, body) {
   const qs = new URLSearchParams({ form: 'quiz', ...params }).toString();
@@ -125,6 +125,7 @@ function render() {
   if (!S.draft && S.tab !== 'responses') return renderInit();
   if (S.tab === 'questions') return renderQuestions();
   if (S.tab === 'results') return renderResults();
+  if (S.tab === 'email') return renderEmail();
   if (S.tab === 'settings') return renderSettings();
   return renderResponses();
 }
@@ -405,6 +406,7 @@ function renderResults() {
       ${archs().length ? `<div class="pv-list"><span class="lbl">View the result pages</span>${archs().map((a, i) => `<button class="btn btn--sm" type="button" data-pvopen="${i}">${esc(a.name || a.key)}</button>`).join('')}${S.applySite ? `<span class="help">Previews show your draft. Each preview also links to the live page.</span>` : ''}</div>` : ''}</div>
     ${archs().map((a, i) => `<div class="qcard" data-ai="${i}"><div class="qcard__head"><span class="n">${i + 1}</span><span class="t">${esc(a.name)}</span><span class="reach">up to ${mp[a.key] || 0} pts · key <code>${esc(a.key)}</code></span>
       <button class="btn btn--sm" type="button" data-preview title="See this result page as visitors see it">View page</button>
+      <button class="btn btn--sm" type="button" data-email title="Edit what this result's email says">Email</button>
       <button class="btn btn--icon btn--sm" data-up${i === 0 ? ' disabled' : ''}>↑</button><button class="btn btn--icon btn--sm" data-down>↓</button><button class="btn btn--icon btn--sm btn--danger" data-del>✕</button></div>
       <div class="qcard__body"><div class="row2"><div class="field"><label>Name</label><input type="text" data-k="name" value="${esc(a.name)}"></div><div class="field"><label>Heading on the result page</label><input type="text" data-k="headline" value="${esc(a.headline || '')}"></div></div>
       <div class="field"><label>Result text</label><textarea rows="7" data-k="html">${esc(stripProgramsBlock(a.html))}</textarea></div>
@@ -417,6 +419,7 @@ function renderResults() {
   $$('[data-ai]').forEach((card) => {
     const i = Number(card.dataset.ai); const list = S.draft.archetypes; const a = list[i];
     card.querySelector('[data-preview]').onclick = () => previewResult(i);
+    card.querySelector('[data-email]').onclick = () => { S.emailKey = a.key; S.tab = 'email'; render(); };
     $$('[data-k]', card).forEach((el) => el.addEventListener('input', () => {
       if (el.dataset.k === 'html') syncResultHtml(a, el.value);
       else a[el.dataset.k] = el.value;
@@ -471,6 +474,116 @@ function renderResults() {
   };
 }
 
+// ── result email ────────────────────────────────────────────────────────────
+// One shared email (subject + body with placeholders) and, per result, its own
+// subject and text. Rendered by quiz-kit renderResultEmail — the same code the
+// apply site sends with — so the preview on the right is what people get.
+const PH_HELP = {
+  first_name: 'their first name', result: 'result name', headline: 'result page heading',
+  result_text: "this result's email text (or its page text)", programs: 'the programs picked for the result', button: "the result's button", link: "the button's address",
+};
+function emailConf() {
+  const st = S.draft.settings = S.draft.settings || {};
+  if (!st.resultEmail) st.resultEmail = { ...resultEmailSettings(S.draft) };
+  return st.resultEmail;
+}
+/** Result page text as plain text (a starting point for a result's email). */
+function pageText(a) {
+  const d = document.createElement('div');
+  d.innerHTML = safeHtml(stripProgramsBlock(a.html)).replace(/<\/(p|li|h3|h4)>/gi, '$&\n\n').replace(/<br\s*\/?>/gi, '\n');
+  return d.textContent.replace(/\n{3,}/g, '\n\n').trim();
+}
+function insertAtCursor(el, text) {
+  const a = el.selectionStart ?? el.value.length; const b = el.selectionEnd ?? a;
+  el.value = el.value.slice(0, a) + text + el.value.slice(b);
+  el.focus(); el.selectionStart = el.selectionEnd = a + text.length;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+function renderEmail() {
+  const list = archs();
+  if (!list.some((a) => a.key === S.emailKey)) S.emailKey = list[0]?.key || null;
+  const e = resultEmailSettings(S.draft);
+  const chips = (only) => `<div class="em-chips" role="group" aria-label="Insert a placeholder">${RESULT_EMAIL_PLACEHOLDERS.filter((k) => !only || only.includes(k)).map((k) => `<button type="button" data-ph="${k}" title="${esc(PH_HELP[k] || '')}">{${k}}</button>`).join('')}</div>`;
+  $('#app').innerHTML = `<div class="page"><div id="lint"></div><div class="em-grid"><div>
+    <div class="panel"><h2 class="serif">Result email</h2><p class="sub">Sent to each person straight after they finish the quiz, from admissions@pacificdiscovery.org (replies go there too). The wording changes with their result. It's logged on their HubSpot contact, and opens and clicks are tracked. Changes go live when you <strong>Publish</strong>.</p>
+      <label class="em-switch${e.on ? ' on' : ''}" id="em-switch"><input type="checkbox" id="em-on"${e.on ? ' checked' : ''}><span><strong>${e.on ? 'On — every quiz taker gets their result by email' : 'Off — no email is sent'}</strong><span class="help">At most 3 a day to the same address. Each response is emailed once.</span></span></label>
+      <div class="field"><label for="em-subject">Subject</label><input type="text" id="em-subject" data-em="subject" value="${esc(e.subject)}">${chips(['first_name', 'result', 'headline'])}<span class="help">A result can have its own subject below.</span></div>
+      <div class="field"><label for="em-body">Email</label><textarea id="em-body" data-em="body" rows="16" style="font-size:13px">${esc(e.body)}</textarea>${chips()}
+        <span class="help">Plain text — a blank line starts a new paragraph, and web addresses become links. Put <code>{result_text}</code>, <code>{programs}</code> and <code>{button}</code> each on a line of their own: that's where the result-specific part, the recommended programs and the button go.</span></div>
+      <button class="btn btn--sm" type="button" id="em-reset">Reset to the suggested wording</button></div>
+    <div class="panel"><h2 class="serif">Wording for each result</h2><p class="sub">This is what <code>{result_text}</code> becomes. Leave a result blank to use its result page text.</p>
+      ${list.map((a) => `<details class="em-res${a.key === S.emailKey ? ' sel' : ''}" data-ek="${esc(a.key)}"${a.key === S.emailKey ? ' open' : ''}><summary>${esc(a.name || a.key)}<span class="tag">${String(a.email?.text || '').trim() ? 'Own wording' : 'Uses the result page text'}${a.email?.subject ? ' · own subject' : ''}</span></summary><div class="inner">
+        <div class="field"><label>Subject for this result <span class="help" style="display:inline">(optional)</span></label><input type="text" data-ef="subject" value="${esc(a.email?.subject || '')}" placeholder="${esc(e.subject)}"></div>
+        <div class="field"><label>Email text for this result</label><textarea data-ef="text" rows="7" placeholder="Leave blank to use the result page text.">${esc(a.email?.text || '')}</textarea>${chips(['first_name', 'result', 'headline', 'link'])}</div>
+        <button class="btn btn--sm" type="button" data-copy${String(a.email?.text || '').trim() ? ' hidden' : ''}>Start from the result page text</button>
+      </div></details>`).join('')}</div>
+  </div>
+  <div class="em-preview"><div class="panel">
+    <div class="pv-tabs" role="tablist" style="padding:12px 16px 0;margin:0">${list.map((a) => `<button type="button" role="tab" data-epv="${esc(a.key)}" aria-selected="${a.key === S.emailKey}">${esc(a.name || a.key)}</button>`).join('')}</div>
+    <div class="em-meta"><div><b>To:</b> alex.sample@example.com <span class="help" style="display:inline">(sample — first name “Alex”)</span></div><div><b>Subject:</b> <span id="em-subj-out"></span></div></div>
+    <iframe id="em-frame" title="Email preview" sandbox="allow-popups allow-popups-to-escape-sandbox"></iframe>
+    <div class="em-acts"><button class="btn btn--sm btn--primary" type="button" id="em-test">Send me a test</button><button class="btn btn--sm" type="button" id="em-page">View the result page</button><span class="help" id="em-test-note">Sends this result's draft email to ${esc(S.user?.email || 'you')}.</span></div>
+  </div></div></div></div>`;
+  renderLint();
+  refreshEmailPreview();
+
+  // Each row of placeholder buttons inserts into the box it sits under, at the cursor.
+  $$('[data-ph]').forEach((b) => {
+    b.addEventListener('mousedown', (ev) => ev.preventDefault()); // keep the cursor where it was
+    b.onclick = () => insertAtCursor(b.closest('.field').querySelector('input,textarea'), `{${b.dataset.ph}}`);
+  });
+  $('#em-on').addEventListener('change', (ev) => { emailConf().on = ev.target.checked; changed({ rerender: true }); });
+  $$('[data-em]').forEach((el) => el.addEventListener('input', () => { emailConf()[el.dataset.em] = el.value; changed(); refreshEmailPreview(); }));
+  $('#em-reset').onclick = async () => {
+    if (!(await confirmDialog('Reset the shared email?', 'The subject and email go back to the suggested wording. Each result\'s own wording is kept.', 'Reset', false))) return;
+    Object.assign(emailConf(), { subject: DEFAULT_RESULT_EMAIL.subject, body: DEFAULT_RESULT_EMAIL.body });
+    changed({ rerender: true });
+  };
+  $$('[data-ek]').forEach((det) => {
+    const a = list.find((x) => x.key === det.dataset.ek);
+    det.addEventListener('toggle', () => { if (det.open && S.emailKey !== a.key) { S.emailKey = a.key; markEmailSelection(); refreshEmailPreview(); } });
+    $$('[data-ef]', det).forEach((el) => el.addEventListener('input', () => {
+      a.email = { ...(a.email || {}), [el.dataset.ef]: el.value };
+      if (!String(a.email.subject || '').trim()) delete a.email.subject;
+      if (!String(a.email.text || '').trim()) delete a.email.text;
+      if (!Object.keys(a.email).length) delete a.email;
+      det.querySelector('.tag').textContent = `${String(a.email?.text || '').trim() ? 'Own wording' : 'Uses the result page text'}${a.email?.subject ? ' · own subject' : ''}`;
+      const copy = det.querySelector('[data-copy]'); if (copy) copy.hidden = !!String(a.email?.text || '').trim();
+      if (S.emailKey !== a.key) { S.emailKey = a.key; markEmailSelection(); }
+      changed(); refreshEmailPreview();
+    }));
+    det.querySelector('[data-copy]')?.addEventListener('click', (ev) => {
+      const ta = det.querySelector('[data-ef=text]'); ta.value = pageText(a); ta.dispatchEvent(new Event('input')); ta.focus();
+    });
+  });
+  $$('[data-epv]').forEach((b) => { b.onclick = () => { S.emailKey = b.dataset.epv; markEmailSelection(); refreshEmailPreview(); }; });
+  $('#em-page').onclick = () => previewResult(Math.max(0, list.findIndex((a) => a.key === S.emailKey)));
+  $('#em-test').onclick = async (ev) => {
+    const errs = lintQuiz(S.draft).filter((l) => l.level === 'error' && /email/i.test(l.message));
+    if (errs.length) { toast(esc(errs[0].message), 7000); return; }
+    ev.target.disabled = true; const note = $('#em-test-note'); note.textContent = 'Sending…';
+    try {
+      const out = await api('POST', {}, { action: 'quiz-email-test', draft: S.draft, archetype: S.emailKey });
+      note.textContent = `Sent to ${out.to} — check your inbox.`;
+    } catch (err) { note.textContent = ''; toast(esc(err.message), 9000); }
+    finally { ev.target.disabled = false; }
+  };
+}
+function markEmailSelection() {
+  $$('[data-epv]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.epv === S.emailKey)));
+  $$('[data-ek]').forEach((d) => d.classList.toggle('sel', d.dataset.ek === S.emailKey));
+}
+function refreshEmailPreview() {
+  clearTimeout(S.emailTimer);
+  S.emailTimer = setTimeout(() => {
+    const frame = $('#em-frame'); if (!frame || !S.emailKey) return;
+    const out = renderResultEmail(S.draft, S.emailKey, { firstName: 'Alex', site: S.applySite || 'https://apply.pacificdiscovery.org' });
+    if (!out) return;
+    $('#em-subj-out').textContent = out.subject;
+    frame.srcdoc = out.html.replace('<html><body', '<html><head><base target="_blank"></head><body');
+  }, 120);
+}
+
 // ── settings ────────────────────────────────────────────────────────────────
 function renderSettings() {
   const st = S.draft.settings = S.draft.settings || {};
@@ -513,7 +626,7 @@ async function renderResponses() {
   const body = $('#body'); body.classList.remove('loading');
   if (out.warning) { body.innerHTML = `<div class="notice notice--warn">${esc(out.warning)}</div>`; return; }
   if (!r.list.length) { body.innerHTML = '<div class="panel">No quiz responses yet.</div>'; return; }
-  body.innerHTML = `<div style="overflow-x:auto"><table class="grid apps"><thead><tr><th>Taken</th><th>Person</th><th>Result</th><th>Came from</th><th>HubSpot</th><th></th></tr></thead><tbody>
+  body.innerHTML = `<div style="overflow-x:auto"><table class="grid apps"><thead><tr><th>Taken</th><th>Person</th><th>Result</th><th>Came from</th><th>HubSpot</th><th>Result email</th><th></th></tr></thead><tbody>
     ${r.list.map((x) => {
       const c = classify(x.attribution?.first || x.attribution || {});
       const hs = x.sync?.hubspot;
@@ -521,18 +634,33 @@ async function renderResponses() {
         <td>${S.draft?.archetypes?.some((a) => a.key === x.archetype) ? `<button class="btn--link" type="button" data-pvres title="View this result page">${esc(nameOf(x.archetype))}</button>` : esc(nameOf(x.archetype))}</td><td><span class="chan">${esc(c.channel)}</span><div class="em">${esc([c.source, c.campaign].filter(Boolean).join(' › '))}</div></td>
         <td>${hs?.ok ? `<span class="chip chip--live">Synced</span>${x.sync?.form?.ok ? '' : ' <span class="chip chip--changes" title="Not submitted to the HubSpot form — Original Source may say Offline">no form</span>'}` : hs ? `<span class="chip chip--bad" title="${esc(hs.error || '')}">Failed</span>` : '<span class="chip chip--draft">Pending</span>'}
           ${x.hubspot_contact_id ? ` <a href="https://app.hubspot.com/contacts/3855728/record/0-1/${esc(x.hubspot_contact_id)}" target="_blank" rel="noopener">open ↗</a>` : ''}</td>
-        <td><button class="btn btn--sm" data-view>Answers</button> <button class="btn btn--sm" data-resync>Resend</button></td></tr>`;
+        <td>${emailChip(x.sync?.email)}</td>
+        <td><button class="btn btn--sm" data-view>Answers</button> <button class="btn btn--sm" data-resync title="Send to HubSpot again">Resend</button>${x.sync?.email ? ` <button class="btn btn--sm" data-reemail title="Email them their result again">Email again</button>` : ''}</td></tr>`;
     }).join('')}</tbody></table></div>`;
   $$('tr[data-id]').forEach((tr) => {
     const x = r.list.find((y) => y.id === tr.dataset.id);
     tr.querySelector('[data-view]').onclick = () => showResponse(x);
     tr.querySelector('[data-pvres]')?.addEventListener('click', () => previewResult(archs().findIndex((a) => a.key === x.archetype)));
+    tr.querySelector('[data-reemail]')?.addEventListener('click', async (e) => {
+      if (!(await confirmDialog(`Email ${x.first_name || x.email} their result again?`, `Sends the published result email for “${nameOf(x.archetype)}” to ${x.email}.`, 'Send', false))) return;
+      e.target.disabled = true;
+      try { await api('POST', {}, { action: 'quiz-email-resend', id: x.id }); toast(`Sent to ${esc(x.email)}.`); renderResponses(); }
+      catch (err) { toast(esc(err.message), 8000); e.target.disabled = false; }
+    });
     tr.querySelector('[data-resync]').onclick = async (e) => {
       e.target.disabled = true;
       try { const o = await api('POST', {}, { action: 'quiz-resync', id: x.id }); toast(o.result?.error ? `HubSpot: ${esc(o.result.error)}` : 'Sent to HubSpot again.'); renderResponses(); }
       catch (err) { toast(esc(err.message), 7000); e.target.disabled = false; }
     };
   });
+}
+function emailChip(m) {
+  if (!m) return '<span class="em" title="Sent only while the result email is on">—</span>';
+  const when = m.at ? new Date(m.at).toLocaleString() : '';
+  if (m.status === 'sent') return `<span class="chip chip--live" title="${esc(`${m.subject || ''} · ${when}`)}">Sent</span>${m.hubspot?.error ? ' <span class="chip chip--changes" title="' + esc(m.hubspot.error) + '">not on HubSpot</span>' : ''}`;
+  if (m.status === 'failed') return `<span class="chip chip--bad" title="${esc(m.error || '')}">Failed</span>`;
+  if (m.status === 'skipped') return `<span class="chip chip--draft" title="${esc(m.error || '')}">Not sent</span>`;
+  return '<span class="chip chip--draft">Sending…</span>';
 }
 function showResponse(x) {
   const qs = S.draft ? S.draft.steps.find((s) => s.key === 'quiz').sections.map((s) => s.fields[0]) : [];
