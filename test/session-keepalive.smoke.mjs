@@ -13,11 +13,14 @@ const FRESH = jwt(now() + 3600);
 const keepalive = readFileSync(new URL("../assets/session-keepalive.js", import.meta.url), "utf8");
 
 // Stub widget: a saved login whose jwt(true) returns FRESH (or nothing if NO_USER).
-const widgetStub = (hasUser) => `
+const widgetStub = (hasUser, stored) => `
   window.__renewals = 0;
+  if (${hasUser}) localStorage.setItem("gotrue.user", JSON.stringify({ token: { access_token: ${JSON.stringify(stored || FRESH)} } }));
   window.netlifyIdentity = {
     _h: {}, on(e, f) { this._h[e] = f; },
-    init() { var u = ${hasUser} ? this.currentUser() : null; setTimeout(() => this._h.init && this._h.init(u), 10); },
+    init() {
+      var u = ${hasUser} ? this.currentUser() : null; setTimeout(() => this._h.init && this._h.init(u), 10);
+    },
     currentUser() { return ${hasUser} ? { jwt: (force) => { window.__renewals++; return Promise.resolve(${JSON.stringify(FRESH)}); } } : null; }
   };`;
 
@@ -32,7 +35,7 @@ async function run({ hasUser, startCookie, path }) {
   let apiCalls = 0, loads = 0;
   await pg.route("**/*", async (route) => {
     const u = new URL(route.request().url());
-    if (u.hostname === "identity.netlify.com") return route.fulfill({ contentType: "text/javascript", body: widgetStub(hasUser) });
+    if (u.hostname === "identity.netlify.com") return route.fulfill({ contentType: "text/javascript", body: widgetStub(hasUser, startCookie) });
     if (u.pathname === "/assets/session-keepalive.js") return route.fulfill({ contentType: "text/javascript", body: keepalive });
     if (u.pathname === "/api/thing") {
       apiCalls++;

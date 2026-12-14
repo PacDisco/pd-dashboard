@@ -146,23 +146,32 @@ async function readUserFromRequest(request) {
   // auto-parse it; we decode the JWT payload (no signature verification at the
   // edge — Netlify's own request pipeline already validates the cookie for
   // context.clientContext elsewhere, but we only need the claims here).
+  //
+  // A browser can end up holding more than one nf_jwt (one set by Netlify's
+  // server, one written by the keep-alive script). Use the newest valid one —
+  // taking just the first could pick a stale token and bounce a signed-in user.
   const cookie = request.headers.get("cookie") || "";
-  const match = cookie.match(/(?:^|;\s*)nf_jwt=([^;]+)/);
-  if (!match) return null;
-  try {
-    const [, payload] = match[1].split(".");
-    const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
-    const claims = JSON.parse(json);
-    if (claims.exp && claims.exp * 1000 < Date.now()) return null;
-    return {
-      sub: claims.sub,
-      email: claims.email,
-      app_metadata: claims.app_metadata || {},
-      user_metadata: claims.user_metadata || {},
-    };
-  } catch {
-    return null;
+  const re = /(?:^|;\s*)nf_jwt=([^;]+)/g;
+  let best = null;
+  let m;
+  while ((m = re.exec(cookie))) {
+    try {
+      const [, payload] = m[1].split(".");
+      const json = atob(payload.replace(/-/g, "+").replace(/_/g, "/"));
+      const claims = JSON.parse(json);
+      if (claims.exp && claims.exp * 1000 < Date.now()) continue;
+      if (!best || (claims.exp || 0) > (best.exp || 0)) best = claims;
+    } catch {
+      // unreadable cookie value: ignore it
+    }
   }
+  if (!best) return null;
+  return {
+    sub: best.sub,
+    email: best.email,
+    app_metadata: best.app_metadata || {},
+    user_metadata: best.user_metadata || {},
+  };
 }
 
 // ─────────────────────────────────────────────
@@ -214,6 +223,7 @@ function refreshSessionPage() {
       a { color: #7c9bff; text-decoration: none; font-weight: 600; }
     </style>
     <script src="https://identity.netlify.com/v1/netlify-identity-widget.js"></script>
+    <script src="/assets/session-keepalive.js"></script>
     </head><body><div class="card">
     <h1 id="h">Signing you back in…</h1>
     <p id="p">One moment.</p>
@@ -221,6 +231,8 @@ function refreshSessionPage() {
     </div>
     <script>
     (function () {
+      // Renewal goes through the keep-alive script (pdSession) so it shares
+      // the one-tab-at-a-time lock and reuses a token another tab already got.
       var KEY = "pdSessionRefreshAt";
       function giveUp() {
         document.getElementById("h").textContent = "Sign in required";
@@ -230,22 +242,15 @@ function refreshSessionPage() {
       var last = 0;
       try { last = Number(sessionStorage.getItem(KEY)) || 0; } catch (e) {}
       if (Date.now() - last < 15000) return giveUp();       // just tried: don't loop
-      if (!window.netlifyIdentity) return giveUp();
+      if (!window.pdSession) return giveUp();
       var settled = false;
-      netlifyIdentity.on("init", function (user) {
+      setTimeout(function () { if (!settled) { settled = true; giveUp(); } }, 12000);
+      window.pdSession.ensureFresh().then(function (token) {
         if (settled) return; settled = true;
-        if (!user) return giveUp();
-        user.jwt(true).then(function (token) {
-          if (!token) return giveUp();
-          var exp = 3600;
-          try { exp = Math.max(60, JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).exp - Math.floor(Date.now() / 1000)); } catch (e) {}
-          document.cookie = "nf_jwt=" + token + "; path=/; max-age=" + exp + "; secure; samesite=lax";
-          try { sessionStorage.setItem(KEY, String(Date.now())); } catch (e) {}
-          location.reload();
-        }).catch(giveUp);
-      });
-      try { netlifyIdentity.init(); } catch (e) { giveUp(); }
-      setTimeout(function () { if (!settled) { settled = true; giveUp(); } }, 8000);
+        if (!token) return giveUp();
+        try { sessionStorage.setItem(KEY, String(Date.now())); } catch (e) {}
+        location.reload();
+      }, function () { if (!settled) { settled = true; giveUp(); } });
     })();
     </script></body></html>`;
   return new Response(html, {

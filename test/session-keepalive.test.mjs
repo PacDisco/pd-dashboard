@@ -19,7 +19,8 @@ test("expired token on a page load → refresh page, not Access denied", async (
   const html = await res.text();
   assert.equal(res.status, 401);
   assert.match(html, /Signing you back in/);
-  assert.match(html, /user\.jwt\(true\)/);
+  assert.match(html, /pdSession\.ensureFresh/);
+  assert.match(html, /\/assets\/session-keepalive\.js/);
   assert.equal(res.headers.get("cache-control"), "no-store");
 });
 
@@ -47,4 +48,11 @@ test("non-HTML responses pass through untouched", async () => {
   const jsonCtx = { next: async () => new Response('{"a":1}', { headers: { "content-type": "application/json" } }) };
   const res = await gate(req(`nf_jwt=${jwt({ exp: now() + 3600, app_metadata: { roles: ["admin"] } })}`), jsonCtx);
   assert.equal(await res.text(), '{"a":1}');
+});
+
+test("two nf_jwt cookies (stale first, fresh second) → the fresh one is used", async () => {
+  const stale = jwt({ email: "a@x.com", exp: now() - 60, app_metadata: { roles: ["admin"] } });
+  const fresh = jwt({ email: "a@x.com", exp: now() + 3600, app_metadata: { roles: ["admin"] } });
+  const res = await gate(req(`nf_jwt=${stale}; nf_jwt=${fresh}`), ctx);
+  assert.equal(res.status, 200);
 });

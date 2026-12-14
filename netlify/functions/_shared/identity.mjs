@@ -26,9 +26,22 @@ function bearerFrom(req) {
   const auth = req.headers.get('authorization') || '';
   const m = /^Bearer\s+(.+)$/i.exec(auth.trim());
   if (m) return m[1].trim();
+  // There can be more than one nf_jwt (server-set and keep-alive-set). Send the
+  // one that expires last to GoTrue; the claims read here only pick which one,
+  // GoTrue still does the real check.
   const cookie = req.headers.get('cookie') || '';
-  const c = cookie.match(/(?:^|;\s*)nf_jwt=([^;]+)/);
-  return c ? decodeURIComponent(c[1]) : null;
+  const re = /(?:^|;\s*)nf_jwt=([^;]+)/g;
+  let best = null, bestExp = -1, hit;
+  while ((hit = re.exec(cookie))) {
+    const tok = decodeURIComponent(hit[1]);
+    let exp = 0;
+    try {
+      const p = tok.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      exp = Number(JSON.parse(Buffer.from(p, 'base64').toString('utf8')).exp) || 0;
+    } catch { /* unreadable: still a candidate, lowest priority */ }
+    if (exp > bestExp) { best = tok; bestExp = exp; }
+  }
+  return best;
 }
 
 /**
