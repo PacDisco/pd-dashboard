@@ -142,6 +142,28 @@ try {
     assert.equal(s.kinds.agent.commission, 15);
     assert.equal(s.referrerReward, 250, 'student settings kept');
   });
+  await t('advisors: no fee or discount fields; add one with their company; no fee shown', async () => {
+    assert.equal(await page.locator('#ls-friendDiscount').count(), 0, 'agents: no discount field');
+    await page.click('[data-kind=advisor]');
+    assert.equal(await page.locator('#ls-commission').count(), 0); assert.equal(await page.locator('#ls-friendDiscount').count(), 0);
+    assert.match(await page.locator('#lbody .notice').textContent(), /Advisors don't get a referral fee/);
+    assert.match(await page.locator('#ls-prev').textContent(), /Holly B\. from Interim Programs recommends/);
+    assert.doesNotMatch(await page.locator('#ls-prev').textContent(), /\$/);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/links-6b-advisor-settings.png`, fullPage: true });
+    await page.click('[data-view=people]');
+    await page.waitForSelector('#nc-kind');
+    await page.selectOption('#nc-kind', 'advisor');
+    assert.ok(await page.locator('#nc-org').isVisible(), 'company field');
+    assert.ok(!(await page.locator('#nc-ctype').isVisible()), 'no commission override');
+    await page.fill('#nc-email', 'holly@interimprograms.com'); await page.fill('#nc-first', 'Holly'); await page.fill('#nc-last', 'Bull');
+    await page.fill('#nc-org', 'Interim Programs'); await page.uncheck('#nc-send');
+    await page.click('#nc-go');
+    await page.waitForSelector('tr[data-code^=holly-]');
+    assert.match(await page.locator('tr[data-code^=holly-]').textContent(), /Advisor[\s\S]*No fee/);
+    const c = (await pool.query(`SELECT referrer_kind, org_name, commission_type FROM referral_codes WHERE email = 'holly@interimprograms.com'`)).rows[0];
+    assert.deepEqual([c.referrer_kind, c.org_name, c.commission_type], ['advisor', 'Interim Programs', null]);
+    if (SHOTS) await page.screenshot({ path: `${SHOTS}/links-6c-advisor-people.png`, fullPage: true });
+  });
   await t('materials: upload a file, add a link and a text, tagged by type', async () => {
     await page.click('[data-view=materials]');
     await page.click('#mt-add');

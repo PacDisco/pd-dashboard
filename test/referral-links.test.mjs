@@ -99,6 +99,15 @@ await t('agents + instructors: add with type, agency and own rate; edit; per-typ
   assert.equal(d.codes[0].org_name, 'Weg-Wijs');
 });
 
+await t('advisors: added with their company; a commission sent anyway is dropped; filter by advisor', async () => {
+  const a = await body(await referralCodeCreate({ email: 'holly@interimprograms.com', first: 'Holly', kind: 'advisor', org: 'Interim Programs', commissionType: 'fixed', commissionValue: 500 }, admissions));
+  assert.deepEqual([a.code.referrer_kind, a.code.org_name, a.code.commission_type, a.code.commission_value], ['advisor', 'Interim Programs', null, null]);
+  const e = await body(await referralCodeEdit({ code: a.code.code, kind: 'advisor', org: 'Interim Programs', commissionType: 'percent', commissionValue: 10 }, admissions));
+  assert.equal(e.code.commission_type, null);
+  const act = await referralActivity(new URL('https://x/?action=referral-activity&kind=advisor&days=30'));
+  assert.equal(act.kind, 'advisor');
+});
+
 await t('materials: upload to HubSpot, save file/link/text, validate, order, delete', async () => {
   await pool.query('TRUNCATE referral_materials');
   process.env.HUBSPOT_TOKEN = 'tok';
@@ -180,7 +189,7 @@ await t('invite pages: who can edit + approval in settings; changes to approve; 
   const s1 = await body(await referralLinksSettings({ settings: { profileKinds: ['agent', 'instructor', 'bogus'], profileApproval: false } }, admissions));
   assert.deepEqual(s1.settings.profileKinds, ['agent', 'instructor']); assert.equal(s1.settings.profileApproval, false);
   const s2 = await body(await referralLinksSettings({ settings: {} }, admissions));
-  assert.deepEqual(s2.settings.profileKinds, ['agent'], 'default'); assert.equal(s2.settings.profileApproval, true, 'default');
+  assert.deepEqual(s2.settings.profileKinds, ['agent', 'advisor'], 'default'); assert.equal(s2.settings.profileApproval, true, 'default');
   const [a, b] = (await pool.query(`SELECT code FROM referral_codes ORDER BY created_at LIMIT 2`)).rows.map((r) => r.code);
   await pool.query(`INSERT INTO referral_profiles (code, live, pending, status, submitted_at) VALUES ($1, '{}', '{"headline":"Hallo","whatsapp":"+31 6 1234 5678"}', 'pending', now()),
     ($2, '{"headline":"Live one"}', NULL, 'none', NULL)`, [a, b]);

@@ -68,7 +68,7 @@ import { lintQuiz, QUIZ_FORM_ID } from "../../apply-form/quiz-kit.mjs";
 import { checkResultPrograms, programUrl } from "../../apply-form/quiz-programs.mjs";
 import { htmlToTerms, TERMS_DOC_ID } from "../../apply-form/terms-kit.mjs";
 import { lintReferral, REFERRAL_FORM_ID, REFERRAL_PROPERTIES, DEFAULT_ASSOCIATION_LABEL } from "../../apply-form/referral-kit.mjs";
-import { DEFAULT_SETTINGS as LINK_DEFAULTS, KIND_DEFAULTS as LINK_KIND_DEFAULTS, mergeSettings as mergeLinkSettings, cleanSettings as cleanLinkSettings, newCode, cleanCode, cleanKind, cleanCommission } from "../../apply-form/referral-links-kit.mjs";
+import { DEFAULT_SETTINGS as LINK_DEFAULTS, KIND_DEFAULTS as LINK_KIND_DEFAULTS, mergeSettings as mergeLinkSettings, cleanSettings as cleanLinkSettings, newCode, cleanCode, cleanKind, cleanCommission, NO_REWARD_KINDS } from "../../apply-form/referral-links-kit.mjs";
 
 export const FORM_ID = "pd-application";
 // ?form=quiz / ?form=referral (GET) or { form: "quiz" | "referral" } (POST)
@@ -810,7 +810,7 @@ export async function referralCodeCreate(body, user) {
   const kind = cleanKind(body.kind);
   const org = String(body.org || "").trim().slice(0, 120) || null;
   const notes = String(body.notes || "").trim().slice(0, 500) || null;
-  const com = cleanCommission(body.commissionType, body.commissionValue);
+  const com = NO_REWARD_KINDS.includes(kind) ? { type: null, value: null } : cleanCommission(body.commissionType, body.commissionValue);
   if (com.error) return json({ error: com.error }, 422);
   const have = (await db().query(`SELECT * FROM referral_codes WHERE lower(email) = $1`, [email]))[0];
   let row = have;
@@ -835,7 +835,7 @@ export async function referralCodeCreate(body, user) {
 export async function referralCodeEdit(body, user) {
   if (!canDecide(user)) return json({ error: "This needs the admin or admissions role." }, 403);
   const code = cleanCode(body.code);
-  const com = cleanCommission(body.commissionType, body.commissionValue);
+  const com = NO_REWARD_KINDS.includes(cleanKind(body.kind)) ? { type: null, value: null } : cleanCommission(body.commissionType, body.commissionValue);
   if (com.error) return json({ error: com.error }, 422);
   const rows = await db().query(
     `UPDATE referral_codes SET referrer_kind = $2, org_name = $3, first_name = COALESCE($4, first_name), last_name = COALESCE($5, last_name),
@@ -951,7 +951,7 @@ export async function referralActivity(url) {
     throw err;
   }
 }
-const KINDS_OK = ["student", "parent", "agent", "instructor"];
+const KINDS_OK = ["student", "parent", "agent", "advisor", "instructor"];
 
 // ── referrers' own invite pages (referral_profiles, edited on pd-apply /referrals) ──
 

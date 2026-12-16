@@ -92,19 +92,20 @@ edits the rewards and wording, lists everyone, and records payouts.
 - **Turn off** stops a link working and signs that person out.
 - **Give someone a link** creates a link for anyone, for example an alum using a different email. **Email link** sends them a sign-in that lasts 7 days.
 
-## Parents, agents and instructors
+## Parents, agents, advisors and instructors
 
-Each link has a type: **Student / alum**, **Parent**, **Agent** or **Instructor**.
+Each link has a type: **Student / alum**, **Parent**, **Agent**, **Advisor** or **Instructor**.
 
 - **Parents:** a parent on a deal (Parent label) doesn't qualify on their own. Add them with **Give someone a link** (type Parent), or in bulk with a seed like `SEED-referral-codes-outreach-2026-12.sql`. Their reward, friend discount and wording are set under **Rewards & wording → Parent** (defaults: $500 fixed reward, $500 friend discount). Their invite page says "{referrer}'s family traveled with Pacific Discovery".
-- **Adding them:** students qualify automatically. Parents, agents and instructors are added under **Referrers & links → Give someone a link**. Pick the type, add the agency for agents, and they sign in at `/referrals` with that email. **Edit** changes someone's type, agency, name or rate.
+- **Advisors** (gap-year and college advisors): **no referral fee, and their students get no referral discount**, so they keep the usual discounts, including pay-in-full. This is built in: the dashboard has no amount fields for advisors, and a rate set anywhere is ignored. Their link records that the student came from them, and their referral page shows each student's progress (with no reward column). When a student pays in full, the referral is closed as "No reward": no "due" alert goes out, and the advisor gets a short thank-you saying the student is going, if **Email the referrer…** is on. Add their company like an agency ("Holly B. from Interim Programs recommends…"). By default advisors can edit their own invite page, as agents can.
+- **Adding them:** students qualify automatically. Parents, agents, advisors and instructors are added under **Referrers & links → Give someone a link**. Pick the type, add the agency or company for agents and advisors, and they sign in at `/referrals` with that email. **Edit** changes someone's type, agency, name or rate.
 - **Rewards by type**, set under **Rewards & wording** with the Student / Agent / Instructor buttons:
   - Students: a fixed reward.
   - Agents: a **% of tuition paid** or a fixed amount. The default is 10%.
   - Instructors: a fixed bonus. The default is $250, or you can choose a %.
 - **Per-agent override:** set a rate when you add or edit an agent whose MoU differs, e.g. 12% or $750 fixed. "Commission" on the Referrers list shows *own rate* or *default*.
 - **How a % is worked out:** from the tuition the family **actually paid** when it's paid in full. That's the payments logged on their HubSpot deal plus pd-apply's record, with card surcharges excluded. It falls back to the deal amount if nothing is logged. The working is saved with the reward (e.g. "10% of $8,800 paid") and shown in the dashboard and the admissions email.
-- **Friend discount by type:** the defaults are $0 for agents and $500 for instructors. With $0 there's no discount and the student **keeps the pay-in-full discount**. Above $0, the discount replaces the pay-in-full discount, as it does for student referrals.
+- **Friend discount by type:** **agents' and advisors' students never get one** (built in; the dashboard has no field for it). Instructors default to $500. With $0 there's no discount and the student **keeps the pay-in-full discount**. Above $0, the discount replaces the pay-in-full discount, as it does for student referrals.
 - **Wording by type:** an agent's invite says "Heleen V. from Weg-Wijs recommends Pacific Discovery". An instructor's says they lead Pacific Discovery programs. Invite pages never mention the reward or commission.
 - **Emails:** admissions gets "Commission due" or "Referral bonus due". The agent gets "Your $880 commission is on its way; it will be paid under your agreement".
 
