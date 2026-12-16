@@ -104,6 +104,45 @@
     document.cookie = "nf_jwt=" + access + "; path=/; max-age=" + maxAge + "; secure; samesite=lax";
   }
 
+  // Netlify sets nf_jwt as an HttpOnly cookie, so the writeCookie() above is
+  // silently ignored by the browser on the live site — the page cannot update
+  // it. When this tab renews (or the gate's refresh page needs the cookie
+  // now), hand the token to /api/session-cookie, which checks it with
+  // Identity and sets the cookie from the server.
+  var rawFetch = window.fetch.bind(window);
+  var syncedToken = "", syncing = null, syncingToken = "";
+  // `again`: push it even if this tab already did (a 401 or the gate says the cookie is stale).
+  function syncCookie(access, again) {
+    if (!access || (access === syncedToken && !again)) return Promise.resolve(true);
+    if (syncing && syncingToken === access) return syncing;
+    writeCookie(access);                                   // enough where the cookie isn't HttpOnly
+    if (cookieTokens().indexOf(access) !== -1) { syncedToken = access; return Promise.resolve(true); }
+    syncingToken = access;
+    var timeout = new Promise(function (r) { setTimeout(function () { r(false); }, 8000); });
+    var call = rawFetch("/api/session-cookie", {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { Authorization: "Bearer " + access }
+    }).then(function (r) { if (r.ok) syncedToken = access; return r.ok; }, function () { return false; });
+    syncing = Promise.race([call, timeout]).then(function (ok) {
+      syncing = null; syncingToken = "";
+      if (!ok) console.warn("[session] couldn't update the login cookie");
+      return ok;
+    });
+    return syncing;
+  }
+  // Sign-out: clear the HttpOnly cookie from the server too, or the gate would
+  // keep letting pages load until the old token runs out.
+  function clearCookie() {
+    document.cookie = "nf_jwt=; path=/; max-age=0; secure; samesite=lax";
+    syncedToken = "";
+    var timeout = new Promise(function (r) { setTimeout(r, 4000); });
+    var call = rawFetch("/api/session-cookie", { method: "DELETE", credentials: "include", cache: "no-store" })
+      .catch(function () {});
+    return Promise.race([call, timeout]);
+  }
+
   // ── one-tab-at-a-time lock ────────────────────────────────────
   function withLock(fn) {
     if (navigator.locks && typeof navigator.locks.request === "function") {
@@ -157,14 +196,12 @@
     if (ending) return Promise.resolve();
     ending = true;
     try { localStorage.removeItem(START_KEY); } catch (e) {}
-    document.cookie = "nf_jwt=; path=/; max-age=0; secure; samesite=lax";
     var ni = window.netlifyIdentity, p;
     try { p = Promise.resolve(ni && ni.logout && ni.logout()); } catch (e) { p = Promise.resolve(); }
     return p.catch(function () {}).then(function () {
       try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
-      document.cookie = "nf_jwt=; path=/; max-age=0; secure; samesite=lax";
-      location.reload();
-    });
+      return clearCookie();
+    }).then(function () { location.reload(); });
   }
   function sessionEndedError() {
     var e = new Error("Session ended (8-hour limit). Sign in again.");
@@ -197,8 +234,7 @@
       var backupJson = null, backupTok = t ? Object.assign({}, t) : null;
       try { backupJson = localStorage.getItem(STORAGE_KEY); } catch (e) {}
       return Promise.resolve(origJwt.call(user, true)).then(function (access) {
-        writeCookie(access);
-        return access;
+        return syncCookie(access).then(function () { return access; });
       }, function (err) {
         // The widget deletes the saved login on ANY failure. Only a real
         // refusal (400/401: login revoked or expired) should sign you out —
@@ -271,7 +307,12 @@
   function renewIfDue() {
     return ready.then(function (ni) {
       var user = currentUser(ni);
-      if (!user || !readStored()) return "";
+      if (!readStored()) {
+        // Not signed in: drop any old 8-hour clock, so the next sign-in starts a fresh one.
+        try { localStorage.removeItem(START_KEY); } catch (e) {}
+        return "";
+      }
+      if (!user) return "";
       markStart(false);
       if (sessionOver()) { endSession(); return ""; }
       adopt(user);
@@ -287,6 +328,9 @@
     return ready.then(function (ni) {
       var user = currentUser(ni);
       return user ? user.jwt(true) : "";
+    }).then(function (tok) {
+      // The token may have come from another tab's renewal: make sure the cookie has it.
+      return tok ? syncCookie(tok, true).then(function () { return tok; }) : "";
     }).catch(function (e) { console.warn("[session] renew failed", e); return ""; });
   }
 
@@ -299,9 +343,13 @@
         if (!user || !readStored()) return "";
         if (sessionOver()) { endSession(); return ""; }
         adopt(user);
-        return user.token && msLeft(user.token) > MIN_USABLE_MS
-          ? (writeCookie(user.token.access_token), user.token.access_token)
-          : user.jwt(true);
+        var t = user.token;
+        // The gate turned this page away, so the cookie is stale even if the
+        // saved token is fine: always push it to the server before reloading.
+        if (t && msLeft(t) > MIN_USABLE_MS) {
+          return syncCookie(t.access_token, true).then(function (ok) { return ok ? t.access_token : ""; });
+        }
+        return user.jwt(true);
       }).catch(function () { return ""; });
     },
     renew: forceRenew
@@ -323,8 +371,7 @@
       setTimeout(function () {
         if (ending || readStored()) return;
         ending = true;
-        document.cookie = "nf_jwt=; path=/; max-age=0; secure; samesite=lax";
-        location.reload();
+        clearCookie().then(function () { location.reload(); });
       }, 2000);
       return;
     }

@@ -7,6 +7,10 @@
 // renewal deletes the saved login from localStorage — signing out every tab.
 // The fake Identity server below enforces the same one-use refresh tokens.
 //
+// As on the live site, the nf_jwt cookie is HttpOnly: page JavaScript can't
+// change it, only /api/session-cookie (faked below) and sign-in can. The fake
+// token endpoint deliberately does NOT refresh the cookie.
+//
 // Pass KEEPALIVE=path/to/old.js to run the same checks against another version.
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
@@ -81,7 +85,7 @@ async function setup() {
   const now = () => t0 + offset;
   const access = (expMs) => `${b64({ alg: "none" })}.${b64({ email: "a@x.com", exp: Math.floor(expMs / 1000), iat: Math.floor(now() / 1000), app_metadata: { roles: ["admin"] } })}.sig`;
 
-  const server = { valid: new Set(), refreshes: 0, refused: 0, n: 0, failNext: 0 };
+  const server = { valid: new Set(), refreshes: 0, refused: 0, n: 0, failNext: 0, cookieSets: 0, cookieClears: 0 };
   const issue = () => {
     const rt = "rt" + server.n++;
     server.valid.add(rt);
@@ -101,6 +105,20 @@ async function setup() {
       server.refreshes++;
       return route.fulfill({ contentType: "application/json", body: JSON.stringify(issue()) });
     }
+    if (u.pathname === "/api/session-cookie") {
+      if (req.method() === "DELETE") {
+        server.cookieClears++;
+        return route.fulfill({ status: 200, contentType: "application/json", body: "{}",
+          headers: { "set-cookie": "nf_jwt=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax" } });
+      }
+      server.cookieSets++;
+      const m = /^Bearer (.+)$/.exec(req.headers().authorization || "");
+      if (!m) return route.fulfill({ status: 400, body: "{}" });
+      return route.fulfill({
+        status: 200, contentType: "application/json", body: "{}",
+        headers: { "set-cookie": `nf_jwt=${m[1]}; Path=/; Max-Age=3600; Secure; HttpOnly; SameSite=Lax` },
+      });
+    }
     if (u.pathname === "/blank") return route.fulfill({ contentType: "text/html", body: "<html><body></body></html>" });
     if (u.pathname.startsWith("/flights/")) {
       const cookie = req.headers().cookie || "";
@@ -113,14 +131,15 @@ async function setup() {
   });
 
   // Signed in, token with `left` ms to go.
-  async function signIn(left) {
+  async function signIn(left, cookieLeft = left) {
     const tok = issue();
     tok.access_token = access(now() + left);
     tok.expires_at = now() + left;
     const pg = await ctx.newPage();
     await pg.goto("https://dash.example/blank");
     await pg.evaluate((tok) => localStorage.setItem("gotrue.user", JSON.stringify({ url: "x", token: tok, email: "a@x.com" })), tok);
-    await ctx.addCookies([{ name: "nf_jwt", value: tok.access_token, url: "https://dash.example" }]);
+    const cookieTok = cookieLeft === left ? tok.access_token : access(now() + cookieLeft);
+    await ctx.addCookies([{ name: "nf_jwt", value: cookieTok, url: "https://dash.example", httpOnly: true, secure: true }]);
     await pg.close();
   }
   async function advance(ms, pages, step = 60_000) {
@@ -214,6 +233,23 @@ async function setup() {
   check("expired token on page load: renewed and the dashboard shows", () => {
     assert.ok(h, "dashboard didn't show");
     assert.equal(server.refreshes, 1);
+  });
+  await ctx.close();
+}
+
+// 4b. The loop that happened live: saved token still good, but the HttpOnly
+//     cookie has expired. The page must get the server to set the cookie.
+{
+  const { ctx, server, signIn, advance } = await setup();
+  await signIn(40 * 60_000, -60_000);
+  const p = await ctx.newPage();
+  await p.goto("https://dash.example/flights/");
+  for (let i = 0; i < 30 && !(await p.$("#page").catch(() => null)); i++) await advance(1_000, [p], 500).catch(() => {});
+  const h = await p.$("#page").catch(() => null);
+  const text = await p.textContent("body").catch(() => "");
+  check("good saved token + expired HttpOnly cookie: no loop, the dashboard shows", () => {
+    assert.ok(h, "stuck on: " + text.slice(0, 60));
+    assert.ok(server.cookieSets >= 1, "cookie was never set by the server");
   });
   await ctx.close();
 }

@@ -62,7 +62,8 @@
     "test:lead-alerts-db": "node test/lead-alerts.db.test.mjs",
     "test:form-attachments": "node test/form-attachments.test.mjs",
     "test:ue-apply-form": "node test/ue-apply-forms.test.mjs",
-    "test:session-tabs": "node test/session-multitab.smoke.mjs"
+    "test:session-tabs": "node test/session-multitab.smoke.mjs",
+    "test:session-cookie": "node --test test/session-cookie.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.90.0",
