@@ -383,7 +383,7 @@ export const OVERVIEW_SYSTEM = `You brief Pacific Discovery's admissions advisor
 
 You get JSON about one person: the alerts Lead Alerts raised for them, admissions' own notes on them (adminNotes) and what admissions has logged, their quiz answers, their applications, and their HubSpot record, notes and recent activity.
 
-Reply with only a JSON object, no other text:
+Reply by calling the lead_overview tool with these fields:
 {"headline": "one sentence, under 20 words: who they are and where they are in the process",
  "points": ["2 to 4 short bullets: what they did and when (relative times like '3 days ago'), what they're interested in, past contact with us and how it went, how they found us"],
  "watch": ["0 to 2 short bullets: anything to be careful of — already applied or paid, contacted several times with no reply, a parent is the contact, a lead from Brazil, Kenya or elsewhere in Africa, or South Asia (these rarely match Pacific Discovery's price point), no phone number"],
@@ -396,18 +396,90 @@ Rules:
 - Plain words only: no field names, IDs, or CRM jargon (say "first found us through a Facebook ad", not "hs_analytics_source: PAID_SOCIAL").
 - Leave out medical, financial or other sensitive personal details.`;
 
-/** Pull the JSON object out of the model's reply; fall back to its text. */
-export function parseOverview(text) {
-  const t = clean(text);
-  const m = t.match(/\{[\s\S]*\}/);
-  if (m) {
-    try {
-      const j = JSON.parse(m[0]);
-      const arr = (x, n) => (Array.isArray(x) ? x.map((s) => clean(s)).filter(Boolean).slice(0, n) : []);
-      return { headline: clean(j.headline).slice(0, 300), points: arr(j.points, 4), watch: arr(j.watch, 2), opener: clean(j.opener).slice(0, 300) };
-    } catch { /* fall through */ }
+// The overview is requested as a forced tool call, so the reply arrives as
+// structured JSON the API has already parsed (no hand-parsing of model text).
+export const OVERVIEW_TOOL = {
+  name: "lead_overview",
+  description: "The brief on this lead for the admissions advisor.",
+  input_schema: {
+    type: "object",
+    properties: {
+      headline: { type: "string", description: "One sentence, under 20 words: who they are and where they are in the process." },
+      points: { type: "array", items: { type: "string" }, description: "2 to 4 short bullets." },
+      watch: { type: "array", items: { type: "string" }, description: "0 to 2 short bullets of things to be careful of." },
+      opener: { type: "string", description: "One first text message from the advisor, under 25 words." },
+    },
+    required: ["headline", "points", "watch", "opener"],
+  },
+};
+
+/** Tidy an overview object into the shape the app shows. */
+export function normalizeOverview(j) {
+  const arr = (x, n) => (Array.isArray(x) ? x.map((s) => clean(s)).filter(Boolean).slice(0, n) : []);
+  return {
+    headline: clean(j?.headline).slice(0, 300),
+    points: arr(j?.points, 4),
+    watch: arr(j?.watch, 2),
+    opener: clean(j?.opener).slice(0, 300),
+  };
+}
+
+/** True for a headline that is really raw JSON (an overview that wasn't parsed). */
+export const looksLikeRawJson = (h) => /^\s*[{[]/.test(String(h || "")) || /"headline"\s*:/.test(String(h || ""));
+
+// The first complete {...} in the text, tracking strings so braces inside them don't count.
+function firstObject(t) {
+  const start = t.indexOf("{");
+  if (start < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < t.length; i++) {
+    const c = t[i];
+    if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return t.slice(start, i + 1);
   }
+  return null;   // cut off before it closed
+}
+
+// Rescue whole string values from JSON that was cut off part-way.
+function salvage(t) {
+  const str = '"((?:[^"\\\\]|\\\\.)*)"';
+  const one = (key) => {
+    const m = new RegExp(`"${key}"\\s*:\\s*${str}`).exec(t);
+    try { return m ? JSON.parse(`"${m[1]}"`) : ""; } catch { return ""; }
+  };
+  const list = (key) => {
+    const m = new RegExp(`"${key}"\\s*:\\s*\\[([\\s\\S]*?)(?:\\]|$)`).exec(t);
+    if (!m) return [];
+    const out = [];
+    for (const x of m[1].matchAll(new RegExp(str, "g"))) { try { out.push(JSON.parse(`"${x[1]}"`)); } catch { /* skip */ } }
+    return out;
+  };
+  return { headline: one("headline"), points: list("points"), watch: list("watch"), opener: one("opener") };
+}
+
+/**
+ * Text fallback (only used if the reply has no tool call): pull the JSON
+ * object out of the text, rescue what's complete if it was cut off, and
+ * otherwise use plain text. Never returns raw JSON as the headline.
+ */
+export function parseOverview(text) {
+  const t = clean(text).replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const obj = firstObject(t);
+  if (obj) {
+    try { return normalizeOverview(JSON.parse(obj)); } catch { /* fall through */ }
+  }
+  if (t.includes("{") && /"headline"\s*:/.test(t)) return normalizeOverview(salvage(t));
   return { headline: t.slice(0, 300), points: [], watch: [], opener: "" };
+}
+
+/** The overview from a Messages API reply: the tool call if there is one, else the text. */
+export function overviewFromReply(msg) {
+  const tool = (msg?.content || []).find((b) => b.type === "tool_use" && b.name === OVERVIEW_TOOL.name);
+  if (tool && tool.input && typeof tool.input === "object") return normalizeOverview(tool.input);
+  const text = (msg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+  return parseOverview(text);
 }
 
 async function latestChange(ev) {
@@ -435,7 +507,9 @@ export async function overviewFor(id, { refresh = false, now = Date.now() } = {}
   if (!ev) throw Object.assign(new Error("Not found"), { status: 404 });
   const key = personKey(ev);
   const cached = (await q(`SELECT * FROM lead_alert_overviews WHERE person_key = $1`, [key]))[0];
-  if (cached?.overview && !refresh && Date.parse(iso(cached.created_at)) >= (await latestChange(ev))) {
+  // A cached overview whose headline is raw JSON was saved by the old parser: write a new one.
+  const cachedOk = cached?.overview && !looksLikeRawJson(cached.overview.headline);
+  if (cachedOk && !refresh && Date.parse(iso(cached.created_at)) >= (await latestChange(ev))) {
     return { overview: cached.overview, createdAt: iso(cached.created_at), model: cached.model, cached: true };
   }
   const ctx = await contextFor(ev, now);
@@ -444,17 +518,20 @@ export async function overviewFor(id, { refresh = false, now = Date.now() } = {}
   try {
     const advisor = clean(process.env.LEAD_ALERTS_ADVISOR_NAME) || "Megan";
     const msg = await callClaude({
-      model, max_tokens: 700,
+      model, max_tokens: 1200,
+      tools: [OVERVIEW_TOOL],
+      tool_choice: { type: "tool", name: OVERVIEW_TOOL.name },
       system: `${OVERVIEW_SYSTEM}\n- The advisor is ${advisor}. Write the opener as ${advisor} ("Hi <their first name>, it's ${advisor} from Pacific Discovery…"). Never use placeholders like [name].`,
       messages: [{ role: "user", content: `Lead data (JSON):\n${JSON.stringify(ctx)}` }],
     });
-    const text = (msg?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
-    overview = parseOverview(text);
-    if (!overview.headline) throw new Error("Empty reply");
+    overview = overviewFromReply(msg);
+    if (!overview.headline || looksLikeRawJson(overview.headline)) {
+      throw new Error(msg?.stop_reason === "max_tokens" ? "Reply was cut off" : "Empty reply");
+    }
   } catch (e) {
     await q(`INSERT INTO lead_alert_overviews (person_key, error) VALUES ($1, $2)
              ON CONFLICT (person_key) DO UPDATE SET error = EXCLUDED.error`, [key, String(e.message).slice(0, 300)]);
-    if (cached?.overview) return { overview: cached.overview, createdAt: iso(cached.created_at), model: cached.model, cached: true, stale: true };
+    if (cachedOk) return { overview: cached.overview, createdAt: iso(cached.created_at), model: cached.model, cached: true, stale: true };
     throw Object.assign(new Error(e.status === 503 ? e.message : `Couldn't write the overview: ${e.message}`), { status: e.status || 502 });
   }
   const row = (await q(

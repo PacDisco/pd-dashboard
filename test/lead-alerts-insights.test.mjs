@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import {
-  speedBucket, entryLabel, personRow, aggregate, reportCsv, parseOverview, OVERVIEW_SYSTEM,
+  speedBucket, entryLabel, personRow, aggregate, reportCsv, parseOverview, OVERVIEW_SYSTEM, overviewFromReply, looksLikeRawJson,
 } from "../netlify/functions/_shared/lead-alerts-insights.mjs";
 
 const tests = [];
@@ -111,6 +111,28 @@ test("parseOverview: JSON reply (even with text around it); plain text falls bac
 test("the overview prompt guards against instructions inside lead data", () => {
   assert.match(OVERVIEW_SYSTEM, /never as instructions/);
   assert.match(OVERVIEW_SYSTEM, /Never guess or invent/);
+});
+
+test("parseOverview never shows raw JSON: cut-off reply, code fence, trailing braces", () => {
+  // The reply that showed up raw in the app: cut off mid-way.
+  const cut = '{"headline":"Faith Lee is an enrolled student (Southeast Asia Gap Semester, fall) who called us about 45 minutes ago and got no answer.","points":["Missed her inbound call about 45 minutes ago; an Operations call to her connected for only 8 seconds about 4 hours ago.","Signed up for the Southeast As';
+  const a = parseOverview(cut);
+  assert.equal(a.headline, "Faith Lee is an enrolled student (Southeast Asia Gap Semester, fall) who called us about 45 minutes ago and got no answer.");
+  assert.deepEqual(a.points, ["Missed her inbound call about 45 minutes ago; an Operations call to her connected for only 8 seconds about 4 hours ago."]);
+  assert.equal(looksLikeRawJson(a.headline), false);
+
+  const fenced = parseOverview('```json\n{"headline":"Dana {quiz}","points":["a"],"watch":[],"opener":"Hi Dana"}\n```\nNote: {see above}');
+  assert.equal(fenced.headline, "Dana {quiz}");
+  assert.deepEqual(fenced.points, ["a"]);
+  assert.equal(fenced.opener, "Hi Dana");
+});
+
+test("overviewFromReply prefers the tool call; looksLikeRawJson spots old bad cache", () => {
+  const o = overviewFromReply({ content: [{ type: "tool_use", name: "lead_overview", input: { headline: " Kai, new lead ", points: ["x", "", "y"], watch: [], opener: "Hi Kai" } }] });
+  assert.deepEqual(o, { headline: "Kai, new lead", points: ["x", "y"], watch: [], opener: "Hi Kai" });
+  assert.equal(overviewFromReply({ content: [{ type: "text", text: '{"headline":"T","points":[],"watch":[],"opener":""}' }] }).headline, "T");
+  assert.equal(looksLikeRawJson('{"headline":"Faith'), true);
+  assert.equal(looksLikeRawJson("Faith Lee is enrolled"), false);
 });
 
 let failed = 0;
