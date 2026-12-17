@@ -637,6 +637,33 @@ test("AI overview: Claude failing keeps the last overview; with none, a clear er
   assert.equal(await IA.prewarmOverviews([kai]), 0, "no key: the scan doesn't try");
 });
 
+test("AI overview: asks with tool_choice auto; a model that refuses tools gets asked without; errors read cleanly", async () => {
+  process.env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY || "test-key";
+  const kai = (await one(`SELECT id FROM lead_alert_events WHERE email = 'kai@x.com'`)).id;
+  const calls = [];
+  const refusal = Object.assign(new Error('400 {"type":"error","error":{"type":"invalid_request_error","message":"tool_choice: type \\"tool\\" and \\"any\\" are not supported for this model."}}'), { status: 400 });
+  IA._setAiForTests(async (params) => {
+    calls.push(params);
+    if (params.tools) throw refusal;
+    return { content: [{ type: "text", text: '{"headline":"Kai, new lead.","points":["Quiz today"],"watch":[],"opener":"Hi Kai"}' }] };
+  });
+  const r = await IA.overviewFor(kai, { refresh: true });
+  assert.equal(r.overview.headline, "Kai, new lead.");
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0].tool_choice, { type: "auto" });
+  assert.equal(calls[1].tools, undefined);
+
+  // The tool reply is used when the model calls the tool.
+  IA._setAiForTests(async () => ({ content: [{ type: "tool_use", name: "lead_overview", input: { headline: "Kai via tool.", points: [], watch: [], opener: "Hi" } }] }));
+  assert.equal((await IA.overviewFor(kai, { refresh: true })).overview.headline, "Kai via tool.");
+
+  // Any other API error: a readable message, sent to the app as a 502 (not the API's 400).
+  await sql.query(`DELETE FROM lead_alert_overviews WHERE person_key = 'e:kai@x.com'`);
+  IA._setAiForTests(async () => { throw Object.assign(new Error('400 {"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}'), { status: 400 }); });
+  await assert.rejects(IA.overviewFor(kai, { refresh: true }), (e) => e.status === 502 && e.message === "Couldn't write the overview: prompt is too long");
+  IA._setAiForTests(null);
+});
+
 test("AI overview is written by the scan for new leads, once per person", async () => {
   let n = 0;
   IA._setAiForTests(async () => { n++; return { content: [{ type: "text", text: '{"headline":"New quiz lead, nothing else yet.","points":[],"watch":["No phone number"],"opener":"Hi!"}' }] }; });

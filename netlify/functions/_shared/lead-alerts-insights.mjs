@@ -383,7 +383,7 @@ export const OVERVIEW_SYSTEM = `You brief Pacific Discovery's admissions advisor
 
 You get JSON about one person: the alerts Lead Alerts raised for them, admissions' own notes on them (adminNotes) and what admissions has logged, their quiz answers, their applications, and their HubSpot record, notes and recent activity.
 
-Reply by calling the lead_overview tool with these fields:
+Reply by calling the lead_overview tool with these fields (or, if you can't use tools, with only this JSON object and no other text):
 {"headline": "one sentence, under 20 words: who they are and where they are in the process",
  "points": ["2 to 4 short bullets: what they did and when (relative times like '3 days ago'), what they're interested in, past contact with us and how it went, how they found us"],
  "watch": ["0 to 2 short bullets: anything to be careful of — already applied or paid, contacted several times with no reply, a parent is the contact, a lead from Brazil, Kenya or elsewhere in Africa, or South Asia (these rarely match Pacific Discovery's price point), no phone number"],
@@ -412,6 +412,15 @@ export const OVERVIEW_TOOL = {
     required: ["headline", "points", "watch", "opener"],
   },
 };
+
+/** The readable part of an Anthropic SDK error (not its raw JSON body). */
+export function apiMessage(e) {
+  const inner = e?.error?.error?.message || e?.error?.message;
+  if (inner) return String(inner);
+  const m = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(String(e?.message || ""));
+  if (m) { try { return JSON.parse(`"${m[1]}"`); } catch { return m[1]; } }
+  return String(e?.message || e || "unknown error");
+}
 
 /** Tidy an overview object into the shape the app shows. */
 export function normalizeOverview(j) {
@@ -517,13 +526,21 @@ export async function overviewFor(id, { refresh = false, now = Date.now() } = {}
   let overview;
   try {
     const advisor = clean(process.env.LEAD_ALERTS_ADVISOR_NAME) || "Megan";
-    const msg = await callClaude({
+    const base = {
       model, max_tokens: 1200,
-      tools: [OVERVIEW_TOOL],
-      tool_choice: { type: "tool", name: OVERVIEW_TOOL.name },
       system: `${OVERVIEW_SYSTEM}\n- The advisor is ${advisor}. Write the opener as ${advisor} ("Hi <their first name>, it's ${advisor} from Pacific Discovery…"). Never use placeholders like [name].`,
       messages: [{ role: "user", content: `Lead data (JSON):\n${JSON.stringify(ctx)}` }],
-    });
+    };
+    // Offer the lead_overview tool (tool_choice "auto": Haiku refuses a forced
+    // tool choice). If a model refuses tools altogether, ask again without them;
+    // parseOverview then reads the JSON from the text.
+    let msg;
+    try {
+      msg = await callClaude({ ...base, tools: [OVERVIEW_TOOL], tool_choice: { type: "auto" } });
+    } catch (e) {
+      if (e?.status === 400 && /tool/i.test(apiMessage(e))) msg = await callClaude(base);
+      else throw e;
+    }
     overview = overviewFromReply(msg);
     if (!overview.headline || looksLikeRawJson(overview.headline)) {
       throw new Error(msg?.stop_reason === "max_tokens" ? "Reply was cut off" : "Empty reply");
@@ -532,7 +549,8 @@ export async function overviewFor(id, { refresh = false, now = Date.now() } = {}
     await q(`INSERT INTO lead_alert_overviews (person_key, error) VALUES ($1, $2)
              ON CONFLICT (person_key) DO UPDATE SET error = EXCLUDED.error`, [key, String(e.message).slice(0, 300)]);
     if (cachedOk) return { overview: cached.overview, createdAt: iso(cached.created_at), model: cached.model, cached: true, stale: true };
-    throw Object.assign(new Error(e.status === 503 ? e.message : `Couldn't write the overview: ${e.message}`), { status: e.status || 502 });
+    // Upstream (Anthropic) errors are 502s here: their 400 isn't the app's fault.
+    throw Object.assign(new Error(e.status === 503 ? e.message : `Couldn't write the overview: ${apiMessage(e)}`), { status: e.status === 503 ? 503 : 502 });
   }
   const row = (await q(
     `INSERT INTO lead_alert_overviews (person_key, overview, model, created_at, error) VALUES ($1, $2::jsonb, $3, now(), NULL)
