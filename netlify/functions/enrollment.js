@@ -931,12 +931,15 @@ function processDeals(rawDeals, dealToContacts, excludedStageIds, liveStageLabel
 //                      dropped. Drives every headcount and tab badge.
 //   countsAsMoney    — "how much is this season worth?"  Excludes only the
 //                      College Credit / no-programme rows. A dropped student
-//                      still signed, still paid, and their deal amount and
-//                      payments stay in Total Amount and Total Paid.
+//                      still signed and still paid: their payments stay in
+//                      Total Amount and Total Paid, but an unpaid balance is
+//                      not owed, so it never shows as Outstanding
+//                      (moneyAmount counts a dropped deal at what was paid).
 //
 // The dashboard mirrors both rules in enrollment/index.html — change them
 // together.
 function countsAsMoney(d) { return !d.excludeFromCount; }
+function moneyAmount(d) { return d.dropped ? d.totalPaid : d.amount; }
 function countsAsStudent(d) { return !d.excludeFromCount && !d.dropped; }
 
 // ═══════════════════════════════════════════
@@ -1056,10 +1059,10 @@ export default async (req) => {
     // students, the headcount does not. See the COUNTING RULES section.
     const moneyDeals = processed.filter(countsAsMoney);
     const studentDeals = processed.filter(countsAsStudent);
-    const totalAmount = moneyDeals.reduce((s, d) => s + d.amount, 0);
+    const totalAmount = moneyDeals.reduce((s, d) => s + moneyAmount(d), 0);
     const totalPaid = moneyDeals.reduce((s, d) => s + d.totalPaid, 0);
     const droppedCount = processed.filter(d => d.dropped).length;
-    console.log(`enrollment: ${studentDeals.length} students counted, ${droppedCount} marked dropped (their money still counts)`);
+    console.log(`enrollment: ${studentDeals.length} students counted, ${droppedCount} marked dropped (their payments still count, unpaid balances do not)`);
 
     const payload = {
       updatedAt: new Date().toISOString(),
@@ -1067,7 +1070,7 @@ export default async (req) => {
       totalAmount,
       totalPaid,
       outstanding: totalAmount - totalPaid,
-      // Dropped students: excluded from totalStudents, included in the money.
+      // Dropped students: excluded from totalStudents; their payments count, unpaid balances do not.
       droppedStudents: droppedCount,
       // False when the drop records could not be read, so the dashboard can say
       // the headcount may be stale instead of silently showing nobody dropped.
@@ -1111,4 +1114,4 @@ export const config = { path: '/api/enrollment' };
 // Exported for test/enrollment-drops.test.mjs. Netlify only reads the default
 // export and `config`, so naming these costs nothing at runtime and lets the
 // counting rules be tested directly instead of through two stubbed upstreams.
-export { countsAsMoney, countsAsStudent, processDeals, groupBySeason };
+export { countsAsMoney, countsAsStudent, moneyAmount, processDeals, groupBySeason };
