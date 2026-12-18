@@ -50,6 +50,12 @@ const state = {
   // What each season has already collected, from /api/enrollment. See loadCollected.
   collected: null,
   collectedError: null,
+  // Percentage applied to BUDGETED overhead months only, to compare the
+  // forecast at budget with a heavier or lighter spend. View-only: not saved.
+  ohAdjPct: 0,
+  // Stress test: percentage change to each season's income, e.g. { "Spring 2027": -25 }.
+  // View-only: not saved.
+  incomeAdj: {},
 };
 
 const money = (n, dp = 0) => {
@@ -189,7 +195,22 @@ function withServerActuals(local) {
 }
 
 /** Assumptions with the planning rate applied — never mutates state. */
-function effectiveAssumptions() {
+/**
+ * Scale the overhead months that come from the budget (or a typed figure) by a
+ * percentage, leaving closed months — what was really spent — untouched.
+ * `sources` says which months are 'actual'; without it, months up to the last
+ * closed month are treated as actual.
+ */
+function adjustOverheads(arr, sources, pct, closedSlot) {
+  if (!Array.isArray(arr) || !pct) return arr;
+  const f = 1 + pct / 100;
+  return arr.map((v, i) => {
+    const isActual = sources ? sources[i] === "actual" : i <= closedSlot;
+    return isActual ? v : (Number(v) || 0) * f;
+  });
+}
+
+function effectiveAssumptions(ohPct = state.ohAdjPct, incomeAdj = state.incomeAdj) {
   const a = state.assumptions;
   const cur = a.settlementCurrency || "USD";
   // The server resolves the 1 April balances against Xero; the browser has to
@@ -208,11 +229,18 @@ function effectiveAssumptions() {
   const forward = (a.overheadSource ?? "auto") === "auto" && state.overheads?.forward
     ? state.overheads.forward
     : a.monthlyOverheads;
+  // Index of the last closed month in the fiscal year (−1 if none).
+  const closedSlot = a.actualsThroughMonth
+    ? (Number(a.actualsThroughMonth.slice(0, 4)) * 12 + Number(a.actualsThroughMonth.slice(5, 7)))
+      - (a.fiscalYearStartYear * 12 + 4)
+    : -1;
+  const auto = (a.overheadSource ?? "auto") === "auto";
   return {
     ...a,
     openingBalances: openings,
-    monthlyOverheads: overheads,
-    monthlyOverheadsForward: forward,
+    monthlyOverheads: adjustOverheads(overheads, auto ? state.overheads?.sources : null, ohPct, closedSlot),
+    // The runway months repeat the budget, never an actual, so all of them scale.
+    monthlyOverheadsForward: adjustOverheads(forward, null, ohPct, -1),
     monthlyOverheadsForwardSources: state.overheads?.forwardSources ?? null,
     // Same metadata the server passes, so a locally recomputed preview explains
     // an opening-balance mismatch the same way the saved forecast does.
@@ -225,6 +253,8 @@ function effectiveAssumptions() {
     fxRates: { ...a.fxRates, [cur]: resolvedRate() },
     // Not saved: fetched fresh from the enrollment dashboard on every load.
     collectedToDate: state.collected ?? null,
+    // Not saved: the stress-test settings on the Cash flow tab.
+    incomeAdjBySeason: incomeAdj && Object.keys(incomeAdj).length ? incomeAdj : null,
   };
 }
 
@@ -259,7 +289,8 @@ function effectiveAssumptions() {
 function displayForecast() {
   // The server's forecast does not know what students have already paid, so
   // once that is loaded the browser runs the same chain itself with it.
-  const needsLocal = Boolean(state.collected);
+  const needsLocal = Boolean(state.collected) || Boolean(state.ohAdjPct) ||
+    Object.values(state.incomeAdj || {}).some((v) => Number(v));
   if (!state.dirty && state.serverForecast && !needsLocal) return state.serverForecast;
   // While editing, run the SAME chain the server runs — same engine, same
   // actuals — so the live preview differs from the saved forecast only by the
@@ -438,6 +469,94 @@ function tabs() {
 
 /* ---------------- forecast ---------------- */
 
+/** Seasons that still have something to happen, in date order: "Spring 2027", … */
+function openSeasons() {
+  const a = state.assumptions;
+  const closed = a.actualsThroughMonth || "";
+  const seen = new Map();
+  for (const p of a.programs || []) {
+    if (!p.active || !p.startDate) continue;
+    const depKey = p.startDate.slice(0, 7);
+    if (closed && depKey <= closed) continue;
+    const key = `${p.season} ${p.startDate.slice(0, 4)}`;
+    if (!seen.has(key) || depKey < seen.get(key)) seen.set(key, depKey);
+  }
+  return [...seen.entries()].sort((x, y) => x[1].localeCompare(y[1])).map(([k]) => k);
+}
+
+/** Lowest NZD account and 31 March, read off a forecast's months. */
+function stressFigures(f) {
+  const fy = f.months.slice(0, 12);
+  const open = f.months.filter((m) => !m.isActual);
+  const low = (ms) => ms.reduce((lo, m) => (m.baseClosing < lo.baseClosing ? m : lo), ms[0]);
+  const fyLow = low(fy), allLow = open.length ? low(open) : fyLow;
+  return {
+    fyLow: fyLow.baseClosing, fyLowLabel: fyLow.label,
+    mar: fy[11]?.baseClosing ?? 0,
+    runLow: allLow.baseClosing, runLowLabel: allLow.label,
+    cashInOpen: open.reduce((s, m) => s + m.cashIn, 0),
+  };
+}
+
+/**
+ * STRESS TEST. Cut (or raise) each season's income by a percentage, and
+ * optionally lift budgeted overheads, then compare with the forecast as it
+ * stands. Only what has not happened yet moves: closed months are Xero, and
+ * money already paid by students stays paid. Program costs are left as entered,
+ * so a cut is the harsh case — the same groups run on less money.
+ */
+function overheadAdjustPanel(f) {
+  const seasons = openSeasons();
+  const inc = state.incomeAdj || {};
+  const oh = state.ohAdjPct || 0;
+  const anyIncome = seasons.some((s) => Number(inc[s]));
+  let compare = "";
+  if (anyIncome || oh) {
+    const actuals = state.actualsByMonth;
+    const base = actuals && Object.keys(actuals).length
+      ? buildForecast(effectiveAssumptions(0, {}), actuals)
+      : withServerActuals(buildForecast(effectiveAssumptions(0, {})));
+    const b = stressFigures(base), n = stressFigures(f);
+    const row = (label, x, y) => `<tr><th class="lab">${label}</th><td class="${x < 0 ? "neg" : ""}">${money(x)}</td><td class="${y < 0 ? "neg" : ""}">${money(y)}</td><td class="${y - x < 0 ? "neg" : ""}">${money(y - x)}</td></tr>`;
+    compare = `
+      <table class="cftable" style="max-width:680px;margin-top:10px">
+        <thead><tr><th class="lab">NZD account</th><th>As forecast</th><th>Stressed</th><th>Difference</th></tr></thead>
+        <tbody>
+          ${row(`Lowest this year (${escapeHtml(b.fyLowLabel)} → ${escapeHtml(n.fyLowLabel)})`, b.fyLow, n.fyLow)}
+          ${row("31 March", b.mar, n.mar)}
+          ${row(`Lowest to ${escapeHtml(f.months[f.months.length - 1].label)} (${escapeHtml(b.runLowLabel)} → ${escapeHtml(n.runLowLabel)})`, b.runLow, n.runLow)}
+          ${row("Cash in, open months", b.cashInOpen, n.cashInOpen)}
+        </tbody>
+      </table>`;
+  }
+  const pctBtns = (attr, val, list) => list.map((p) =>
+    `<button type="button" class="${Number(val) === p ? "btn-primary" : "btn-diag"}" ${attr}="${p}">${p > 0 ? "+" : ""}${p}%</button>`).join("");
+  return `
+    <section class="panel" style="margin-bottom:14px">
+      <h3>Stress test</h3>
+      <p class="foot" style="margin-top:0">Lower each season's income by a percentage to see what the cash does. The percentage is of the season's <b>total</b> income (pax × price on the Programs tab); because money already paid stays paid, the whole cut comes out of what is still to come. Only what has not happened yet moves: closed months stay as Xero has them, and money students have already paid stays paid. Program costs stay as entered, so this is the harsh case. Not saved; Export PDF uses what is on screen.</p>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:6px 0 10px">
+        <b style="margin-right:6px">All seasons</b>
+        ${pctBtns("data-incall", null, [0, -10, -25, -40])}
+      </div>
+      <table class="cftable" style="max-width:680px">
+        <thead><tr><th class="lab">Season</th><th>Income change</th></tr></thead>
+        <tbody>
+          ${seasons.map((s) => `<tr><th class="lab">${escapeHtml(s)}</th><td style="text-align:left">
+            ${pctBtns(`data-incseason="${escapeHtml(s)}" data-incpct`, inc[s] || 0, [0, -10, -25, -40])}
+            <input type="number" step="1" min="-100" max="50" value="${Number(inc[s]) || 0}" data-incinput="${escapeHtml(s)}" style="width:64px;margin-left:6px"> %
+          </td></tr>`).join("")}
+          <tr><th class="lab">Overheads (budgeted months)</th><td style="text-align:left">
+            ${pctBtns("data-ohadj", oh, [0, 10, 20, 27])}
+            <input id="ohadj" type="number" step="1" min="-50" max="100" value="${oh}" style="width:64px;margin-left:6px"> %
+            <span class="stamp">Apr–Nov ran ~27% over budget</span>
+          </td></tr>
+        </tbody>
+      </table>
+      ${compare}
+    </section>`;
+}
+
 function forecastView(f) {
   // [label, getter, class, realWhenClosed]
   // Xero's Bank Summary gives totals received and spent, not a split across
@@ -473,6 +592,7 @@ function forecastView(f) {
   ];
 
   return `
+    ${overheadAdjustPanel(f)}
     <figure class="chartwrap">
       <div style="position:relative;height:250px"><canvas id="chart"></canvas></div>
       <figcaption>NZD account by month, with the total position including unconverted USD behind it. The dashed red line is zero.${
@@ -2061,6 +2181,30 @@ function wire() {
   el("exportpdf")?.addEventListener("click", exportPdf);
   el("pdffy")?.addEventListener("change", (e) => { state.exportFy = Number(e.target.value); });
   el("seed")?.addEventListener("click", seed);
+  document.querySelectorAll("[data-incall]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const v = Number(b.dataset.incall) || 0;
+      state.incomeAdj = v ? Object.fromEntries(openSeasons().map((s) => [s, v])) : {};
+      render();
+    }));
+  document.querySelectorAll("[data-incseason]").forEach((b) =>
+    b.addEventListener("click", () => {
+      state.incomeAdj = { ...state.incomeAdj, [b.dataset.incseason]: Number(b.dataset.incpct) || 0 };
+      render();
+    }));
+  document.querySelectorAll("[data-incinput]").forEach((input) =>
+    input.addEventListener("change", (e) => {
+      const v = Number(e.target.value);
+      state.incomeAdj = { ...state.incomeAdj, [input.dataset.incinput]: Number.isFinite(v) ? Math.max(-100, Math.min(50, v)) : 0 };
+      render();
+    }));
+  document.querySelectorAll("[data-ohadj]").forEach((b) =>
+    b.addEventListener("click", () => { state.ohAdjPct = Number(b.dataset.ohadj) || 0; render(); }));
+  el("ohadj")?.addEventListener("change", (e) => {
+    const v = Number(e.target.value);
+    state.ohAdjPct = Number.isFinite(v) ? Math.max(-50, Math.min(100, v)) : 0;
+    render();
+  });
   el("addprog")?.addEventListener("click", addProgram);
 
   document.querySelectorAll("tr[data-i] [data-f]").forEach((input) =>

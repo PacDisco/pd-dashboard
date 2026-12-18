@@ -224,6 +224,18 @@ function collectedShareFor(program, assumptions, warnings) {
     }
     return paid * ((Number(program.paxForecast) || 0) * (Number(program.price) || 0)) / planned;
 }
+/**
+ * Stress test: a percentage applied to a season's income, keyed "Spring 2027".
+ * `assumptions.incomeAdjBySeason` = { "Spring 2027": -25, … }. Returns the
+ * multiplier (0.75 for −25%), or 1 when the season is not adjusted.
+ */
+function incomeFactorFor(program, assumptions) {
+    const adj = assumptions.incomeAdjBySeason;
+    if (!adj) return 1;
+    const key = `${program.season} ${parseISODate(program.startDate).year}`;
+    const pct = Number(adj[key]);
+    return Number.isFinite(pct) && pct !== 0 ? Math.max(0, 1 + pct / 100) : 1;
+}
 /** Normalise shares to sum to 1, tolerating hand-entered curves that don't. */
 function normalise(items) {
     const total = items.reduce((s, i) => s + i.share, 0);
@@ -366,7 +378,17 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
         if (Number(rules.nzdReceiptShare) > 1) {
             warnings.push(`${program.name}: the ${baseCurrencyName(assumptions)} receipt share is above 100% — capped. It is a share, not a percentage of a percentage.`);
         }
-        const grossRevenue = pax * priceInBase;
+        // STRESS TEST. A season's income can be cut (or raised) by a percentage
+        // to see what the cash does. It applies only to what has not happened
+        // yet: receipts in open months, and revenue for programs departing after
+        // the last closed month. Money already in the bank is fact. Costs are
+        // left as entered, so this is the harsher case (same groups, less money).
+        const closedThroughKey = assumptions.actualsThroughMonth || null;
+        const isOpenKey = (key) => !closedThroughKey || key > closedThroughKey;
+        const incomeFactor = incomeFactorFor(program, assumptions);
+        const depParts = parseISODate(program.startDate);
+        const departureOpen = isOpenKey(monthKey(depParts.year, depParts.month));
+        const grossRevenue = pax * priceInBase * (departureOpen ? incomeFactor : 1);
         const totalCost = fixedCost + variableCost * pax;
         const deposit = Math.min(rules.deposit, price);
         if (rules.deposit > price) {
@@ -422,7 +444,8 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
                 const isOpen = (key) => !closedThrough || key > closedThrough;
                 const open = points.filter((p) => isOpen(p.key));
                 const openShare = open.reduce((s, p) => s + p.share, 0);
-                const remaining = Math.max(0, pax * price - collected);
+                // The season's (stressed) total less what is already paid.
+                const remaining = Math.max(0, pax * price * incomeFactor - collected);
                 if (open.length && openShare > 0) {
                     for (const p of open) p.cash = remaining * p.share / openShare;
                 }
@@ -436,6 +459,9 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
                         points.push({ month: first, key: firstKey, share: 0, cash: remaining });
                     }
                 }
+            }
+            else if (incomeFactor !== 1) {
+                for (const p of points) if (isOpenKey(p.key)) p.cash *= incomeFactor;
             }
             for (const point of points) {
                 const month = point.month;
@@ -469,7 +495,8 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
                 // Deposits land in the month the booking is made.
                 const bookingMonth = addMonths(departure.year, departure.month, -point.monthsBefore);
                 const bookingSlot = dateToHorizonSlot(fy, bookingMonth.year, bookingMonth.month, horizon);
-                const depositCash = paxAtThisPoint * deposit;
+                const depositCash = paxAtThisPoint * deposit *
+                    (isOpenKey(monthKey(bookingMonth.year, bookingMonth.month)) ? incomeFactor : 1);
                 const depositInBase = depositCash * receiptRate;
                 if (bookingSlot !== null) {
                     // Headline rows are stated in base currency so they can be added up.
@@ -502,7 +529,8 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
                         ? shiftDays(program.startDate, -rules.balanceDueDaysBeforeDeparture)
                         : addMonths(departure.year, departure.month, -bp.monthsBefore);
                     const balanceSlot = dateToHorizonSlot(fy, balanceMonth.year, balanceMonth.month, horizon);
-                    const balanceCash = paxAtThisPoint * balance * bp.share;
+                    const balanceCash = paxAtThisPoint * balance * bp.share *
+                        (isOpenKey(monthKey(balanceMonth.year, balanceMonth.month)) ? incomeFactor : 1);
                     const balanceInBase = balanceCash * receiptRate;
                     if (balanceSlot !== null) {
                         months[balanceSlot].balancesIn += balanceInBase;
