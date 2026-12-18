@@ -191,6 +191,39 @@ function toBase(amount, currency, fxRates) {
     }
     return amount * rate;
 }
+/**
+ * A program's share of what its season has already collected, in the program's
+ * own currency, or null when there is nothing to go on.
+ *
+ * `assumptions.collectedToDate` = { currency: "USD", asOf, bySeason: { "Spring 2027": 214500, … } }
+ * comes from the enrollment dashboard (HubSpot Total Paid), keyed by season and
+ * travel year. Payments are not tagged by program in a way that maps onto the
+ * rows here, so a season's total is split across its programs in proportion to
+ * what each is planned to bring in (pax × price). The season total is exact;
+ * the split between its programs is an allocation.
+ */
+function collectedShareFor(program, assumptions, warnings) {
+    const c = assumptions.collectedToDate;
+    if (!c || !c.bySeason) return null;
+    const year = parseISODate(program.startDate).year;
+    const key = `${program.season} ${year}`;
+    const paid = Number(c.bySeason[key]);
+    if (!Number.isFinite(paid)) return null;
+    if (c.currency && c.currency !== program.currency) {
+        const msg = `${key}: collected-to-date is in ${c.currency} but ${program.name} sells in ${program.currency} — its receipts are not netted.`;
+        if (!warnings.includes(msg)) warnings.push(msg);
+        return null;
+    }
+    const peers = assumptions.programs.filter((p) => p.active && p.season === program.season &&
+        parseISODate(p.startDate).year === year && p.currency === program.currency);
+    const planned = peers.reduce((s, p) => s + (Number(p.paxForecast) || 0) * (Number(p.price) || 0), 0);
+    if (planned <= 0) return null;
+    if (paid > planned) {
+        const msg = `${key}: students have already paid more (${Math.round(paid).toLocaleString("en-NZ")} ${c.currency || program.currency}) than the programs here are planned to bring in (${Math.round(planned).toLocaleString("en-NZ")}). Pax or prices on the Programs tab are too low.`;
+        if (!warnings.includes(msg)) warnings.push(msg);
+    }
+    return paid * ((Number(program.paxForecast) || 0) * (Number(program.price) || 0)) / planned;
+}
 /** Normalise shares to sum to 1, tolerating hand-entered curves that don't. */
 function normalise(items) {
     const total = items.reduce((s, i) => s + i.share, 0);
@@ -363,10 +396,51 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             : null;
 
         if (receiptsCurve) {
-            for (const point of receiptsCurve) {
+            // COLLECTED TO DATE.
+            //
+            // The curve says how a program's price arrives over the months before
+            // departure. Closed months are replaced by Xero, so whatever students
+            // actually paid in those months is already in the opening balance of
+            // the first open month. But the curve's open-month shares were still
+            // added on top, as if nobody had paid yet — so a season whose
+            // students paid in full early was counted twice: once in the bank,
+            // and again as receipts still to come. Spring 2027 showed ~920k NZD
+            // arriving Dec–Mar that had in fact arrived, and been spent, by
+            // November.
+            //
+            // When the enrollment data says what a season has collected, the open
+            // months carry only the remainder (price × pax less collected), spread
+            // in the curve's own proportions. Closed months keep their planned
+            // figures: those rows show Xero totals anyway.
+            const collected = collectedShareFor(program, assumptions, warnings);
+            const points = receiptsCurve.map((point) => {
                 const month = addMonths(departure.year, departure.month, -point.monthsBefore);
+                return { month, key: monthKey(month.year, month.month), share: point.share, cash: pax * price * point.share };
+            });
+            if (collected !== null) {
+                const closedThrough = assumptions.actualsThroughMonth || null;
+                const isOpen = (key) => !closedThrough || key > closedThrough;
+                const open = points.filter((p) => isOpen(p.key));
+                const openShare = open.reduce((s, p) => s + p.share, 0);
+                const remaining = Math.max(0, pax * price - collected);
+                if (open.length && openShare > 0) {
+                    for (const p of open) p.cash = remaining * p.share / openShare;
+                }
+                else if (remaining > 0 && closedThrough) {
+                    // The curve ends before the books close, but money is still owed:
+                    // land it in the first open month, if that is not after departure.
+                    const [cy, cm] = closedThrough.split("-").map(Number);
+                    const first = addMonths(cy, cm, 1);
+                    const firstKey = monthKey(first.year, first.month);
+                    if (firstKey <= monthKey(departure.year, departure.month)) {
+                        points.push({ month: first, key: firstKey, share: 0, cash: remaining });
+                    }
+                }
+            }
+            for (const point of points) {
+                const month = point.month;
                 const slot = dateToHorizonSlot(fy, month.year, month.month, horizon);
-                const cash = pax * price * point.share;
+                const cash = point.cash;
                 const inBase = cash * receiptRate;
                 if (slot !== null) {
                     months[slot].revenueIn += inBase;
@@ -380,6 +454,10 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             }
         }
         else {
+            if (assumptions.collectedToDate?.bySeason?.[`${program.season} ${departure.year}`] !== undefined) {
+                const msg = `${program.name}: uses the deposit/balance curves, which do not net off what students have already paid. Switch to the single receipts curve to use collected-to-date.`;
+                if (!warnings.includes(msg)) warnings.push(msg);
+            }
             const curve = normalise(rules.bookingCurve);
             // A null monthsBefore means "use the day-precise due date" — the legacy
             // single-lump path, kept so an existing model does not silently change.

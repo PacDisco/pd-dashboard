@@ -47,6 +47,9 @@ const state = {
   tab: "forecast",
   saving: false,
   error: null,
+  // What each season has already collected, from /api/enrollment. See loadCollected.
+  collected: null,
+  collectedError: null,
 };
 
 const money = (n, dp = 0) => {
@@ -93,6 +96,38 @@ async function boot() {
     state.email = data.email;
   } catch (err) {
     return showGate(err.message);
+  }
+  render();
+  loadCollected();
+}
+
+/**
+ * What each season has ALREADY collected, from the enrollment dashboard.
+ *
+ * The engine nets this off the receipts it projects for open months, so money
+ * students paid months ago (and that is already in the Xero balance) is not
+ * forecast to arrive a second time. Loaded after the first render because the
+ * enrollment endpoint is slow (it resolves contacts and applications); until it
+ * arrives — or if it fails — the forecast is shown as before, with a warning.
+ */
+async function loadCollected() {
+  try {
+    const data = await api("/enrollment");
+    const tabs = [...(data.currentTabs || []), ...(data.pastTabs || [])];
+    const bySeason = {};
+    for (const tab of tabs) {
+      // Same money rule as the enrollment dashboard: College Credit rows are
+      // not program tuition. Dropped students' payments were received, so count.
+      const paid = (tab.deals || [])
+        .filter((d) => !d.excludeFromCount)
+        .reduce((s, d) => s + (Number(d.totalPaid) || 0), 0);
+      bySeason[tab.key || `${tab.season} ${tab.year}`] = paid;
+    }
+    state.collected = { currency: "USD", asOf: data.updatedAt || new Date().toISOString(), bySeason };
+    state.collectedError = null;
+  } catch (err) {
+    state.collected = null;
+    state.collectedError = `Collected-to-date could not be loaded from the enrollment dashboard (${err.message}), so receipts still to come are not netted against what students have already paid and are overstated for any season that has paid early.`;
   }
   render();
 }
@@ -188,6 +223,8 @@ function effectiveAssumptions() {
       openingRateSource: state.openings.openingRateSource,
     } : null,
     fxRates: { ...a.fxRates, [cur]: resolvedRate() },
+    // Not saved: fetched fresh from the enrollment dashboard on every load.
+    collectedToDate: state.collected ?? null,
   };
 }
 
@@ -220,7 +257,10 @@ function effectiveAssumptions() {
  * after each keystroke.
  */
 function displayForecast() {
-  if (!state.dirty && state.serverForecast) return state.serverForecast;
+  // The server's forecast does not know what students have already paid, so
+  // once that is loaded the browser runs the same chain itself with it.
+  const needsLocal = Boolean(state.collected);
+  if (!state.dirty && state.serverForecast && !needsLocal) return state.serverForecast;
   // While editing, run the SAME chain the server runs — same engine, same
   // actuals — so the live preview differs from the saved forecast only by the
   // edit in progress, never by a seam. Falls back to the splice for an older
@@ -377,6 +417,7 @@ function warnings(f) {
   else if (state.actuals.tokenHealth?.needsAttention)
     all.push(`Xero connection expires in ${state.actuals.tokenHealth.daysRemaining} days — re-authorise before then.`);
   if (state.error) all.push(state.error);
+  if (state.collectedError) all.push(state.collectedError);
   if (!all.length) return "";
   return `<ul class="warnings">${all.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>`;
 }
@@ -562,6 +603,36 @@ function actualsPanel() {
 
 /* ---------------- programs ---------------- */
 
+/** Collected to date against planned, per season, so the netting is visible. */
+function collectedNote(f) {
+  if (!state.collected) {
+    return `<p class="foot"><b>Collected to date:</b> loading from the enrollment dashboard…</p>`;
+  }
+  const a = state.assumptions;
+  const planned = {};
+  for (const p of a.programs || []) {
+    if (!p.active) continue;
+    const key = `${p.season} ${String(p.startDate || "").slice(0, 4)}`;
+    planned[key] = (planned[key] || 0) + (Number(p.paxForecast) || 0) * (Number(p.price) || 0);
+  }
+  const rows = Object.keys(planned)
+    .filter((k) => state.collected.bySeason[k] !== undefined)
+    .sort()
+    .map((k) => {
+      const paid = state.collected.bySeason[k];
+      const left = Math.max(0, planned[k] - paid);
+      return `<tr><td class="lab">${escapeHtml(k)}</td><td>${money(planned[k])}</td><td>${money(paid)}</td><td><b>${money(left)}</b></td></tr>`;
+    }).join("");
+  if (!rows) return "";
+  return `
+    <h3 style="margin-top:18px">Collected to date <span class="stamp">USD · from the enrollment dashboard</span></h3>
+    <table class="cftable" style="max-width:640px">
+      <thead><tr><th class="lab">Season</th><th>Planned (pax × price)</th><th>Already paid</th><th>Still to come</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="foot">Open months carry only <b>still to come</b>, spread by the receipts curve. What was paid before the last closed month is already in the Xero balance, so it is not forecast again. A season's total is exact; its split across programs is in proportion to pax × price.</p>`;
+}
+
 function programsView(f) {
   const byId = Object.fromEntries(f.programs.map((p) => [p.programId, p]));
   const ro = !state.canEdit;
@@ -678,6 +749,7 @@ function programsView(f) {
       </table>
     </div>
     ${ro ? "" : `<button id="addprog" class="btn-primary" style="margin-top:14px">Add program</button>`}
+    ${collectedNote(f)}
     <p class="foot">Sorted by departure date, with a subtotal at each fiscal year end. Editing a row still edits the program it names — the order on screen changes, the underlying list does not.</p>
     <p class="foot"><b>Gross profit</b> is revenue less that program's own costs — what it contributes before any overhead. <b>GP %</b> states it against revenue, not as a markup on cost: the two differ by ten points or more and the markup always flatters. Red is under 20%, amber under 35%.</p>
     <p class="foot">Nothing here carries overheads. A program showing a positive gross profit is not necessarily paying for itself — the year's overheads have to come out of the subtotal, which is the comparison the Surplus tab makes.</p>
