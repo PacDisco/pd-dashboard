@@ -389,7 +389,10 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
         const depParts = parseISODate(program.startDate);
         const departureOpen = isOpenKey(monthKey(depParts.year, depParts.month));
         const grossRevenue = pax * priceInBase * (departureOpen ? incomeFactor : 1);
-        const totalCost = fixedCost + variableCost * pax;
+        // A program set to 0 pax is not running: no group, so no fixed cost
+        // either. Anything already paid for it is in the closed months' Xero
+        // figures; this only stops the model charging a group that won't go.
+        const totalCost = (pax > 0 ? fixedCost : 0) + variableCost * pax;
         const deposit = Math.min(rules.deposit, price);
         if (rules.deposit > price) {
             warnings.push(`${program.name}: deposit exceeds the program price — capped at the price.`);
