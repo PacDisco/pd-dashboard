@@ -57,7 +57,34 @@ try {
   await page.goto('http://localhost:8897/apply-form/quiz.html');
   await page.click('#init');
   await page.waitForSelector('.qcard');
-  assert.equal(await page.locator('.qcard').count(), 15);
+  assert.equal(await page.locator('#qs .qcard').count(), 15);
+
+  // Details page (the last slide): three built-in fields; add one, map it, reorder, remove the phone.
+  assert.equal(await page.locator('#dfields .qcard').count(), 3);
+  assert.ok(await page.locator('[data-dfield="1"] [data-del]').isDisabled(), 'email cannot be removed');
+  await page.click('#addd');
+  await page.waitForSelector('[data-dfield="3"]:not(.closed)');
+  await page.fill('[data-dfield="3"] [data-dk=label]', 'Who is filling this in?');
+  await page.selectOption('[data-dfield="3"] [data-dk=type]', 'radio');
+  await page.waitForSelector('[data-dfield="3"] [data-opt="1"]');
+  await page.fill('[data-dfield="3"] [data-opt="0"] [data-o]', 'Student'); await page.locator('[data-dfield="3"] [data-opt="0"] [data-o]').blur();
+  await page.fill('[data-dfield="3"] [data-opt="1"] [data-o]', 'Parent'); await page.locator('[data-dfield="3"] [data-opt="1"] [data-o]').blur();
+  await page.check('[data-dfield="3"] [data-dk=required]');
+  await page.click('[data-dfield="3"] [data-up]');
+  await page.fill('#d-submit', 'Show me my result');
+  const mobileIdx = await page.$$eval('#dfields .qcard', (cs) => cs.findIndex((c) => c.querySelector('[data-dk=label]')?.value === 'Phone number' || c.querySelector('.t').textContent === 'Phone number'));
+  await page.click(`[data-dfield="${mobileIdx}"] [data-del]`);
+  await page.click('dialog[open] [data-ok]');
+  await page.waitForFunction(() => document.querySelectorAll('#dfields .qcard').length === 3);
+  await page.waitForTimeout(2500); // autosave
+  const saved = (await pool.query(`SELECT draft FROM apply_forms WHERE id='pd-quiz'`)).rows[0].draft;
+  const df = saved.steps.find((x) => x.key === 'contact').sections[0].fields;
+  assert.deepEqual(df.map((f) => f.key), ['name', 'email', 'detail1'], 'saved in order');
+  assert.ok(!df.some((f) => f.key === 'mobile'), 'phone removed');
+  const added = df.find((f) => f.key === 'detail1');
+  assert.deepEqual([added.type, added.label, added.options, added.required], ['radio', 'Who is filling this in?', ['Student', 'Parent'], true]);
+  assert.equal(saved.settings.submitLabel, 'Show me my result');
+  if (SHOTS) { await page.click('[data-dfield="2"] [data-toggle]'); await page.locator('#details').scrollIntoViewIfNeeded(); await page.evaluate(() => document.querySelector('#details').scrollIntoView()); await page.screenshot({ path: `${SHOTS}/quiz-details.png` }); }
   await page.click('.qcard[data-sec="0"] [data-toggle]');
   // un-score "Adventure and fun" for Adventurer, then re-score
   const btn = page.locator('.qcard[data-sec="0"] .optrow[data-opt="0"] [data-a=adventurer]');

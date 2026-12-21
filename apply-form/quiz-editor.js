@@ -169,9 +169,7 @@ function renderQuestions() {
       <div class="legend">${archs().map((a) => `<span class="chan">${esc(a.name)} · up to ${mp[a.key]} pts</span>`).join('')}</div></div>
     <div id="qs">${secs.map((sec, i) => questionCard(sec, i)).join('')}</div>
     <div class="acts"><button class="btn" id="addq">+ Add a question</button></div>
-    <div class="panel"><h2 class="serif">Details page</h2><p class="sub">Asked after the last question, before the result is shown. Name, email and phone are written to the HubSpot contact.</p>
-      ${S.draft.steps.find((s) => s.key === 'contact').sections[0].fields.map((f) => `<div class="row2"><div class="field"><label>${esc(f.key)} label</label><input type="text" data-cl="${esc(f.key)}" value="${esc(f.label)}"></div><label class="check" style="align-self:end"><input type="checkbox" data-creq="${esc(f.key)}"${f.required ? ' checked' : ''}${f.key === 'email' ? ' disabled' : ''}><span>Required</span></label></div>`).join('')}
-      <div class="field"><label for="ctitle">Page heading</label><input type="text" id="ctitle" value="${esc(S.draft.steps.find((s) => s.key === 'contact').sections[0].title || '')}"></div></div>
+    ${detailsPanel()}
   </div>`;
   renderLint();
   bindQuestions();
@@ -205,7 +203,7 @@ function questionCard(sec, i) {
 function bindQuestions() {
   const secs = quizSections();
   if (!S.hubspot) api('GET', { action: 'hubspot' }).then((h) => { S.hubspot = h; if (S.tab === 'questions' && S.open.size) renderQuestions(); }).catch(() => { S.hubspot = { contactProps: [] }; });
-  $$('.qcard').forEach((card) => {
+  $$('#qs .qcard').forEach((card) => {
     const i = Number(card.dataset.sec); const sec = secs[i]; const f = sec.fields[0];
     card.querySelector('[data-toggle]').onclick = () => { S.open.has(sec.key) ? S.open.delete(sec.key) : S.open.add(sec.key); card.classList.toggle('closed'); };
     card.querySelector('[data-up]').onclick = () => { if (i > 0) { [secs[i - 1], secs[i]] = [secs[i], secs[i - 1]]; changed({ rerender: true }); } };
@@ -249,10 +247,112 @@ function bindQuestions() {
     secs.push({ key: `q_q${n}`, fields: [{ key: `q${n}`, type: 'radio', label: 'New question', required: true, options: ['Option 1', 'Option 2'] }] });
     S.open.add(`q_q${n}`); changed({ rerender: true });
   };
-  const contact = S.draft.steps.find((s) => s.key === 'contact').sections[0];
-  $$('[data-cl]').forEach((el) => el.addEventListener('input', () => { contact.fields.find((f) => f.key === el.dataset.cl).label = el.value; changed(); }));
-  $$('[data-creq]').forEach((el) => el.addEventListener('change', () => { contact.fields.find((f) => f.key === el.dataset.creq).required = el.checked; changed(); }));
-  $('#ctitle').addEventListener('input', (e) => { contact.title = e.target.value; changed(); });
+  bindDetails();
+}
+
+// ── details page (the last slide: who they are) ───────────────────────────────
+// Fields on the contact step. Three are built in and keep their type, because
+// pd-apply relies on them: "email" (required, the contact's key), "name"
+// (first/last name, the email greeting) and "mobile" (phone + WhatsApp).
+// Everything else is free: add, remove, reorder, map to a HubSpot property.
+const BUILT_IN = { email: 'Email — always asked; identifies the HubSpot contact', name: 'Name — goes to First name / Last name', mobile: 'Phone — goes to Phone number and WhatsApp number' };
+const DETAIL_TYPES = [['text', 'Short text'], ['textarea', 'Long text'], ['radio', 'Pick one'], ['checkbox', 'Pick several'], ['select', 'Dropdown (pick one)'], ['date', 'Date'], ['number', 'Number'], ['phone', 'Phone'], ['email', 'Email']];
+const CHOICE = ['radio', 'select', 'checkbox'];
+const contactSection = () => S.draft.steps.find((s) => s.key === 'contact').sections[0];
+
+function detailsPanel() {
+  const sec = contactSection();
+  const st = S.draft.settings || {};
+  return `<div class="panel" id="details"><h2 class="serif">Details page</h2><p class="sub">The last slide, after the questions and before the result. Add, remove or reorder what you ask. Every answer here is saved with the response and written to the contact's “PD quiz answers” property; pick a HubSpot property to also fill that field on the contact.</p>
+    <div class="field"><label for="ctitle">Page heading</label><input type="text" id="ctitle" value="${esc(sec.title || '')}" placeholder="Where should we send your results?"></div>
+    <div class="row2"><div class="field"><label for="d-intro">Text under the heading</label><input type="text" id="d-intro" data-ds="contactIntro" value="${esc(st.contactIntro || '')}" placeholder="We’ll show your result on the next screen and email you a copy with programs that match."></div>
+      <div class="field"><label for="d-submit">Button</label><input type="text" id="d-submit" data-ds="submitLabel" value="${esc(st.submitLabel || '')}" placeholder="See my result"></div></div>
+    <div id="dfields">${sec.fields.map((f, i) => detailCard(f, i, sec.fields.length)).join('')}</div>
+    <div class="acts"><button class="btn" id="addd">+ Add a field</button></div></div>`;
+}
+
+function hubspotSelect(f) {
+  const cur = typeof f.hubspot?.contact === 'string' ? f.hubspot.contact : '';
+  const props = S.hubspot?.contactProps || [];
+  return `<select data-dk="hubspot"><option value="">— only in “PD quiz answers” —</option>${props.map((p) => `<option value="${esc(p.name)}"${cur === p.name ? ' selected' : ''}>${esc(p.label)} (${esc(p.name)})</option>`).join('')}${cur && !props.some((p) => p.name === cur) ? `<option selected value="${esc(cur)}">${esc(cur)}</option>` : ''}</select>`;
+}
+
+function detailCard(f, i, n) {
+  const key = `d:${f.key}`;
+  const open = S.open.has(key);
+  const fixed = BUILT_IN[f.key];
+  const choice = CHOICE.includes(f.type);
+  return `<div class="qcard${open ? '' : ' closed'}" data-dfield="${i}">
+    <div class="qcard__head"><span class="n">${i + 1}</span><span class="t" data-toggle>${esc(f.label || '(no label)')}</span>
+      <span class="reach">${f.required ? 'required' : 'optional'}</span>
+      <button class="btn btn--icon btn--sm" data-up title="Move up"${i === 0 ? ' disabled' : ''}>↑</button>
+      <button class="btn btn--icon btn--sm" data-down title="Move down"${i === n - 1 ? ' disabled' : ''}>↓</button>
+      <button class="btn btn--icon btn--sm btn--danger" data-del title="${f.key === 'email' ? 'Email is always asked' : 'Remove field'}"${f.key === 'email' ? ' disabled' : ''}>✕</button></div>
+    <div class="qcard__body">
+      <div class="field"><label>Label</label><input type="text" data-dk="label" value="${esc(f.label || '')}"></div>
+      <div class="row2">${fixed ? `<div class="field"><label>Type</label><input type="text" value="${esc(fixed)}" disabled></div>`
+        : `<div class="field"><label>Answer type</label><select data-dk="type">${DETAIL_TYPES.map(([v, l]) => `<option value="${v}"${f.type === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>`}
+        <div class="field"><label>Hint under the field</label><input type="text" data-dk="help" value="${esc(f.help || '')}"></div></div>
+      <div class="row2"><label class="check"><input type="checkbox" data-dk="required"${f.required ? ' checked' : ''}${f.key === 'email' ? ' disabled' : ''}><span>Required</span></label>
+        ${!fixed && ['text', 'textarea', 'number', 'email'].includes(f.type) ? `<div class="field"><label>Placeholder</label><input type="text" data-dk="placeholder" value="${esc(f.placeholder || '')}"></div>` : '<span></span>'}</div>
+      ${choice ? `<div class="lbl" style="font-size:12px;font-weight:600;color:var(--ink);margin:6px 0">Answers</div>
+        ${(f.options || []).map((o, k) => `<div class="optrow" style="grid-template-columns:minmax(0,1fr) 30px" data-opt="${k}"><input class="inp" type="text" data-o value="${esc(o)}"><button class="btn btn--icon btn--sm btn--danger" data-odel title="Remove answer">✕</button></div>`).join('')}
+        <div class="acts"><button class="btn btn--sm" data-oadd>+ Add answer</button></div>` : ''}
+      ${fixed ? '' : `<details class="adv"${f.hubspot?.contact ? ' open' : ''}><summary>HubSpot</summary><div class="field"><label>Also save this to a contact property (optional)</label>${hubspotSelect(f)}
+        <span class="help">For a dropdown or pick-one property in HubSpot, the answers here must match its options exactly.</span></div></details>`}
+    </div></div>`;
+}
+
+function bindDetails() {
+  const sec = contactSection();
+  const fields = sec.fields;
+  $('#ctitle').addEventListener('input', (e) => { sec.title = e.target.value; changed(); });
+  $$('[data-ds]').forEach((el) => el.addEventListener('input', () => {
+    S.draft.settings = S.draft.settings || {};
+    if (el.value.trim()) S.draft.settings[el.dataset.ds] = el.value; else delete S.draft.settings[el.dataset.ds];
+    changed();
+  }));
+  $$('[data-dfield]').forEach((card) => {
+    const i = Number(card.dataset.dfield); const f = fields[i];
+    const key = `d:${f.key}`;
+    card.querySelector('[data-toggle]').onclick = () => { S.open.has(key) ? S.open.delete(key) : S.open.add(key); card.classList.toggle('closed'); };
+    card.querySelector('[data-up]').onclick = () => { if (i > 0) { [fields[i - 1], fields[i]] = [fields[i], fields[i - 1]]; changed({ rerender: true }); } };
+    card.querySelector('[data-down]').onclick = () => { if (i < fields.length - 1) { [fields[i + 1], fields[i]] = [fields[i], fields[i + 1]]; changed({ rerender: true }); } };
+    card.querySelector('[data-del]').onclick = async () => {
+      if (f.key === 'email') return;
+      const note = f.key === 'name' ? 'Without a name, the result email greets people as “there” and HubSpot contacts have no name.' : f.key === 'mobile' ? 'Phone numbers will stop going to HubSpot.' : 'Answers already collected stay on past responses.';
+      if (await confirmDialog(`Remove “${f.label || f.key}”?`, note)) { fields.splice(i, 1); S.open.delete(key); changed({ rerender: true }); }
+    };
+    $$('[data-dk]', card).forEach((el) => el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', () => {
+      const k = el.dataset.dk;
+      if (k === 'required') f.required = el.checked;
+      else if (k === 'hubspot') { if (el.value) f.hubspot = { contact: el.value }; else delete f.hubspot; }
+      else if (k === 'type') {
+        f.type = el.value;
+        if (CHOICE.includes(f.type)) f.options = f.options?.length ? f.options : ['Option 1', 'Option 2']; else delete f.options;
+        if (!['text', 'textarea', 'number', 'email'].includes(f.type)) delete f.placeholder;
+        changed({ rerender: true }); return;
+      } else if (k === 'help' || k === 'placeholder') { if (el.value) f[k] = el.value; else delete f[k]; }
+      else { f[k] = el.value; if (k === 'label') card.querySelector('[data-toggle]').textContent = el.value || '(no label)'; }
+      changed();
+    }));
+    $$('[data-opt]', card).forEach((row) => {
+      const k = Number(row.dataset.opt);
+      row.querySelector('[data-o]').addEventListener('change', (e) => {
+        const v = e.target.value.trim();
+        if (!v || f.options.some((o, j) => j !== k && o === v)) { e.target.value = f.options[k]; toast('Answers must be filled in and different.'); return; }
+        f.options[k] = v; changed();
+      });
+      row.querySelector('[data-odel]').onclick = () => { if (f.options.length <= 1) { toast('Keep at least one answer.'); return; } f.options.splice(k, 1); changed({ rerender: true }); };
+    });
+    card.querySelector('[data-oadd]')?.addEventListener('click', () => { let m = f.options.length + 1; while (f.options.includes(`Option ${m}`)) m += 1; f.options.push(`Option ${m}`); changed({ rerender: true }); });
+  });
+  $('#addd').onclick = () => {
+    const used = new Set(S.draft.steps.flatMap((st) => st.sections.flatMap((x) => x.fields.map((y) => y.key))));
+    let m = 1; while (used.has(`detail${m}`)) m += 1;
+    fields.push({ key: `detail${m}`, type: 'text', label: 'New field', required: false });
+    S.open.add(`d:detail${m}`); changed({ rerender: true });
+  };
 }
 
 // ── results ─────────────────────────────────────────────────────────────────
@@ -662,13 +762,20 @@ function emailChip(m) {
   if (m.status === 'skipped') return `<span class="chip chip--draft" title="${esc(m.error || '')}">Not sent</span>`;
   return '<span class="chip chip--draft">Sending…</span>';
 }
+/** Extra details-page answers (beyond name / email / phone) for the response dialog. */
+function detailRows(x) {
+  const extra = (S.draft ? contactSection().fields : []).filter((f) => !BUILT_IN[f.key]);
+  const phone = x.phone ? `<dt>Phone</dt><dd>${esc(x.phone)}</dd>` : '';
+  if (!extra.length && !phone) return '';
+  return `<h3>Details</h3>${phone}${extra.map((f) => { const v = x.answers?.[f.key]; return `<dt>${esc(f.label)}</dt><dd>${esc(Array.isArray(v) ? v.join(', ') : v ?? '—')}</dd>`; }).join('')}`;
+}
 function showResponse(x) {
   const qs = S.draft ? S.draft.steps.find((s) => s.key === 'quiz').sections.map((s) => s.fields[0]) : [];
   const a = x.attribution || {};
   const touch = (t) => (t ? Object.entries(t).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('') : '<dt>—</dt><dd></dd>');
   const scored = S.draft ? scoreQuiz(S.draft, x.answers || {}) : null;
   const d = openDialog(`<div class="dlg-head"><h2 class="serif">${esc(`${x.first_name || ''} ${x.last_name || ''}`)}</h2><button class="btn btn--sm" data-x>Close</button></div><div class="dlg-body">
-    <dl class="ans"><h3>Answers</h3>${qs.map((f) => `<dt>${esc(f.label)}</dt><dd>${esc(Array.isArray(x.answers?.[f.key]) ? x.answers[f.key].join(', ') : x.answers?.[f.key] ?? '—')}</dd>`).join('')}
+    <dl class="ans">${detailRows(x)}<h3>Answers</h3>${qs.map((f) => `<dt>${esc(f.label)}</dt><dd>${esc(Array.isArray(x.answers?.[f.key]) ? x.answers[f.key].join(', ') : x.answers?.[f.key] ?? '—')}</dd>`).join('')}
     <h3>Points</h3>${Object.entries(x.scores || {}).map(([k, n]) => `<dt>${esc(S.draft?.archetypes?.find((y) => y.key === k)?.name || k)}</dt><dd>${n}</dd>`).join('')}
     ${scored && scored.archetype !== x.archetype ? `<dt>With today's scoring</dt><dd>${esc(S.draft.archetypes.find((y) => y.key === scored.archetype)?.name || scored.archetype)}</dd>` : ''}
     <h3>First visit</h3>${touch(a.first)}<h3>Latest visit before the quiz</h3>${touch(a.last)}

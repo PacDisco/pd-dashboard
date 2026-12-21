@@ -44,10 +44,17 @@ export function archetypeByKey(schema, key) {
   return (schema?.archetypes || []).find((a) => a.key === key) || null;
 }
 
+/** Details-page fields pd-apply handles itself (see quiz.mjs). */
+export const CONTACT_BUILT_IN = ['name', 'email', 'mobile'];
+
 /** "Question: answer" lines, for the HubSpot answers property and emails. */
 export function answersText(schema, values) {
   const lines = [];
-  for (const field of stepFields(schema, 'quiz')) {
+  // Questions, then anything extra asked on the details page (name, email and
+  // phone have their own contact properties).
+  const extra = stepFields(schema, 'contact').filter((f) => !CONTACT_BUILT_IN.includes(f.key));
+  for (const field of [...stepFields(schema, 'quiz'), ...extra]) {
+    if (field.type === 'html' || field.type === 'hidden') continue;
     const v = values?.[field.key];
     if (isEmptyValue(field, v)) continue;
     lines.push(`${field.label}: ${valueText(field, v)}`);
