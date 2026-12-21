@@ -84,6 +84,14 @@ try {
   const added = df.find((f) => f.key === 'detail1');
   assert.deepEqual([added.type, added.label, added.options, added.required], ['radio', 'Who is filling this in?', ['Student', 'Parent'], true]);
   assert.equal(saved.settings.submitLabel, 'Show me my result');
+  // Parent / guardian details: one click adds name, email and phone with fixed types.
+  await page.click('#addparent');
+  await page.waitForFunction(() => document.querySelectorAll('#dfields .qcard').length === 6);
+  assert.equal(await page.locator('#addparent').count(), 0, 'button hides once added');
+  assert.ok(await page.locator('#dfields [data-dk=type]').count() === 1, 'parent fields keep their type');
+  await page.waitForTimeout(2500);
+  const pf = (await pool.query(`SELECT draft FROM apply_forms WHERE id='pd-quiz'`)).rows[0].draft.steps.find((x) => x.key === 'contact').sections[0].fields;
+  assert.deepEqual(pf.slice(3).map((f) => [f.key, f.type, !!f.required]), [['parentName', 'fullname', false], ['parentEmail', 'email', false], ['parentPhone', 'phone', false]]);
   if (SHOTS) { await page.click('[data-dfield="2"] [data-toggle]'); await page.locator('#details').scrollIntoViewIfNeeded(); await page.evaluate(() => document.querySelector('#details').scrollIntoView()); await page.screenshot({ path: `${SHOTS}/quiz-details.png` }); }
   await page.click('.qcard[data-sec="0"] [data-toggle]');
   // un-score "Adventure and fun" for Adventurer, then re-score

@@ -47,6 +47,27 @@ export function archetypeByKey(schema, key) {
 /** Details-page fields pd-apply handles itself (see quiz.mjs). */
 export const CONTACT_BUILT_IN = ['name', 'email', 'mobile'];
 
+/**
+ * Optional parent / guardian fields on the details page. When a parent email
+ * is given, pd-apply creates (or updates) the parent's own HubSpot contact and
+ * associates it to the student with the "Parent" label.
+ */
+export const QUIZ_PARENT_FIELDS = { parentName: 'fullname', parentEmail: 'email', parentPhone: 'phone' };
+
+/** { email, props } for the parent contact, or null (no email, or the student's own). Pure. */
+export function quizParentContact(values, studentEmail) {
+  const email = String(values?.parentEmail || '').trim().toLowerCase();
+  if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email === String(studentEmail || '').trim().toLowerCase()) return null;
+  const name = values.parentName && typeof values.parentName === 'object' ? values.parentName : {};
+  const ph = values.parentPhone && typeof values.parentPhone === 'object' ? values.parentPhone : {};
+  const phone = ph.number ? [ph.cc ? `+${String(ph.cc).replace(/\D/g, '')}` : '', String(ph.number).trim()].filter(Boolean).join(' ') : '';
+  const props = { email };
+  if (String(name.first || '').trim()) props.firstname = String(name.first).trim();
+  if (String(name.last || '').trim()) props.lastname = String(name.last).trim();
+  if (phone) props.phone = phone;
+  return { email, props };
+}
+
 /** "Question: answer" lines, for the HubSpot answers property and emails. */
 export function answersText(schema, values) {
   const lines = [];
@@ -129,6 +150,9 @@ export function lintQuiz(schema) {
   for (const m of lintResultEmail(schema)) out.push(m);
   const contact = stepFields(schema, 'contact');
   if (!contact.find((f) => f.key === 'email' && f.type === 'email')) err('The details page needs an email field with the key "email".');
+  const parentKeys = contact.filter((f) => f.key in QUIZ_PARENT_FIELDS);
+  for (const f of parentKeys) if (f.type !== QUIZ_PARENT_FIELDS[f.key]) err(`"${f.label}" must stay a ${QUIZ_PARENT_FIELDS[f.key]} field — it creates the parent's HubSpot contact.`);
+  if (parentKeys.length && !parentKeys.some((f) => f.key === 'parentEmail')) warn('Parent details are asked without a parent email, so no parent contact is created in HubSpot.');
   for (const l of lintForm({ ...schema, programs: [], terms: [] })) {
     if (/program|travel date|term/i.test(l.message)) continue; // application-only checks
     out.push(l);

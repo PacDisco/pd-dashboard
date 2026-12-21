@@ -5,8 +5,8 @@
 // them after Publish. Until the first publish, pd-apply serves the quiz that
 // ships with it (the same one "Set up the quiz" starts from).
 
-import { esc, safeHtml } from '/apply-form/form-kit.mjs';
-import { lintQuiz, scoreQuiz, renderResultEmail, resultEmailSettings, DEFAULT_RESULT_EMAIL, RESULT_EMAIL_PLACEHOLDERS } from '/apply-form/quiz-kit.mjs';
+import { esc, safeHtml, valueText } from '/apply-form/form-kit.mjs';
+import { lintQuiz, scoreQuiz, QUIZ_PARENT_FIELDS, renderResultEmail, resultEmailSettings, DEFAULT_RESULT_EMAIL, RESULT_EMAIL_PLACEHOLDERS } from '/apply-form/quiz-kit.mjs';
 import { classify } from '/apply-form/attribution-kit.mjs';
 import { stripProgramsBlock, composeResultHtml, convertLegacyPrograms, hasLegacyPrograms, lintResultPrograms, programUrl, DEFAULT_PROGRAMS_HEADING } from '/apply-form/quiz-programs.mjs';
 
@@ -255,7 +255,14 @@ function bindQuestions() {
 // pd-apply relies on them: "email" (required, the contact's key), "name"
 // (first/last name, the email greeting) and "mobile" (phone + WhatsApp).
 // Everything else is free: add, remove, reorder, map to a HubSpot property.
-const BUILT_IN = { email: 'Email — always asked; identifies the HubSpot contact', name: 'Name — goes to First name / Last name', mobile: 'Phone — goes to Phone number and WhatsApp number' };
+const BUILT_IN = { email: 'Email — always asked; identifies the HubSpot contact', name: 'Name — goes to First name / Last name', mobile: 'Phone — goes to Phone number and WhatsApp number',
+  parentName: 'Parent name — on the parent’s own contact', parentEmail: 'Parent email — creates the parent’s contact, linked to the student', parentPhone: 'Parent phone — on the parent’s own contact' };
+const STUDENT_KEYS = ['name', 'email', 'mobile'];
+const PARENT_DEFAULTS = [
+  { key: 'parentName', type: 'fullname', label: 'Parent or guardian’s name', required: false },
+  { key: 'parentEmail', type: 'email', label: 'Parent or guardian’s email', required: false },
+  { key: 'parentPhone', type: 'phone', label: 'Parent or guardian’s phone', required: false },
+];
 const DETAIL_TYPES = [['text', 'Short text'], ['textarea', 'Long text'], ['radio', 'Pick one'], ['checkbox', 'Pick several'], ['select', 'Dropdown (pick one)'], ['date', 'Date'], ['number', 'Number'], ['phone', 'Phone'], ['email', 'Email']];
 const CHOICE = ['radio', 'select', 'checkbox'];
 const contactSection = () => S.draft.steps.find((s) => s.key === 'contact').sections[0];
@@ -268,7 +275,8 @@ function detailsPanel() {
     <div class="row2"><div class="field"><label for="d-intro">Text under the heading</label><input type="text" id="d-intro" data-ds="contactIntro" value="${esc(st.contactIntro || '')}" placeholder="We’ll show your result on the next screen and email you a copy with programs that match."></div>
       <div class="field"><label for="d-submit">Button</label><input type="text" id="d-submit" data-ds="submitLabel" value="${esc(st.submitLabel || '')}" placeholder="See my result"></div></div>
     <div id="dfields">${sec.fields.map((f, i) => detailCard(f, i, sec.fields.length)).join('')}</div>
-    <div class="acts"><button class="btn" id="addd">+ Add a field</button></div></div>`;
+    <div class="acts"><button class="btn" id="addd">+ Add a field</button>${sec.fields.some((f) => f.key === 'parentEmail') ? '' : '<button class="btn" id="addparent">+ Add parent / guardian details</button>'}</div>
+    ${sec.fields.some((f) => f.key in QUIZ_PARENT_FIELDS) ? '<p class="help" style="margin-top:8px">When a parent email is given, the parent gets their own HubSpot contact (name, email, phone), associated to the student’s contact with the “Parent” label — the same as applications. Their details are also listed in the student’s “PD quiz answers”.</p>' : ''}</div>`;
 }
 
 function hubspotSelect(f) {
@@ -320,7 +328,7 @@ function bindDetails() {
     card.querySelector('[data-down]').onclick = () => { if (i < fields.length - 1) { [fields[i + 1], fields[i]] = [fields[i], fields[i + 1]]; changed({ rerender: true }); } };
     card.querySelector('[data-del]').onclick = async () => {
       if (f.key === 'email') return;
-      const note = f.key === 'name' ? 'Without a name, the result email greets people as “there” and HubSpot contacts have no name.' : f.key === 'mobile' ? 'Phone numbers will stop going to HubSpot.' : 'Answers already collected stay on past responses.';
+      const note = f.key === 'parentEmail' ? 'Without a parent email, no parent contact is created in HubSpot.' : f.key === 'name' ? 'Without a name, the result email greets people as “there” and HubSpot contacts have no name.' : f.key === 'mobile' ? 'Phone numbers will stop going to HubSpot.' : 'Answers already collected stay on past responses.';
       if (await confirmDialog(`Remove “${f.label || f.key}”?`, note)) { fields.splice(i, 1); S.open.delete(key); changed({ rerender: true }); }
     };
     $$('[data-dk]', card).forEach((el) => el.addEventListener(el.tagName === 'SELECT' || el.type === 'checkbox' ? 'change' : 'input', () => {
@@ -347,6 +355,11 @@ function bindDetails() {
     });
     card.querySelector('[data-oadd]')?.addEventListener('click', () => { let m = f.options.length + 1; while (f.options.includes(`Option ${m}`)) m += 1; f.options.push(`Option ${m}`); changed({ rerender: true }); });
   });
+  const ap = $('#addparent');
+  if (ap) ap.onclick = () => {
+    for (const d of PARENT_DEFAULTS) if (!fields.some((f) => f.key === d.key)) fields.push(clone(d));
+    S.open.add('d:parentEmail'); changed({ rerender: true });
+  };
   $('#addd').onclick = () => {
     const used = new Set(S.draft.steps.flatMap((st) => st.sections.flatMap((x) => x.fields.map((y) => y.key))));
     let m = 1; while (used.has(`detail${m}`)) m += 1;
@@ -764,10 +777,12 @@ function emailChip(m) {
 }
 /** Extra details-page answers (beyond name / email / phone) for the response dialog. */
 function detailRows(x) {
-  const extra = (S.draft ? contactSection().fields : []).filter((f) => !BUILT_IN[f.key]);
+  const extra = (S.draft ? contactSection().fields : []).filter((f) => !STUDENT_KEYS.includes(f.key));
   const phone = x.phone ? `<dt>Phone</dt><dd>${esc(x.phone)}</dd>` : '';
-  if (!extra.length && !phone) return '';
-  return `<h3>Details</h3>${phone}${extra.map((f) => { const v = x.answers?.[f.key]; return `<dt>${esc(f.label)}</dt><dd>${esc(Array.isArray(v) ? v.join(', ') : v ?? '—')}</dd>`; }).join('')}`;
+  const p = x.sync?.parent;
+  const parent = p ? `<dt>Parent contact</dt><dd>${p.ok ? (p.contactId ? `<a href="https://app.hubspot.com/contacts/3855728/record/0-1/${esc(p.contactId)}" target="_blank" rel="noopener">open ↗</a> ${p.created ? '(new)' : '(existing)'}${p.label ? ` · “${esc(p.label)}” label` : ' · no Parent label found'}` : esc(p.skipped || '—')) : `<span class="chip chip--bad">${esc(p.error || 'failed')}</span>`}</dd>` : '';
+  if (!extra.length && !phone && !parent) return '';
+  return `<h3>Details</h3>${phone}${extra.map((f) => { const v = x.answers?.[f.key]; const t = v == null || v === '' ? '—' : valueText(f, v); return `<dt>${esc(f.label)}</dt><dd>${esc(t || '—')}</dd>`; }).join('')}${parent}`;
 }
 function showResponse(x) {
   const qs = S.draft ? S.draft.steps.find((s) => s.key === 'quiz').sections.map((s) => s.fields[0]) : [];
