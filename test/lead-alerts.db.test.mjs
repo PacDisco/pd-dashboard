@@ -940,6 +940,40 @@ test("texts: an Aircall SMS a lead sends alerts (with what they said); texting t
   assert.equal(tx.missed.length, 0);
 });
 
+test("quiz with a parent: two cards; the parent's is call-first and its follow-ups are tasks on the parent", async () => {
+  pushes.length = 0;
+  await sql.query(`INSERT INTO quiz_responses (email, first_name, last_name, phone, archetype, hubspot_contact_id, answers, sync, created_at)
+                   VALUES ('teen@x.com', 'Tia', 'Park', '+1 555 0300', 'seeker', '931',
+                           '{"parentName":{"first":"Ann","last":"Park"},"parentEmail":"ann.park@x.com","parentPhone":{"cc":"1","number":"555 0301"}}',
+                           '{"parent":{"ok":true,"contactId":"932"}}', now() - interval '1 minute')`);
+  const r = await LA.runScan({ log: quiet });
+  assert.deepEqual(r.errors, []);
+  const rows = await sql.query(`SELECT id, type, email, name, phone, contact_id, detail FROM lead_alert_events WHERE ref_id IN (SELECT id::text FROM quiz_responses WHERE email = 'teen@x.com') ORDER BY type`);
+  assert.deepEqual(rows.map((x) => [x.type, x.email, x.name, x.phone, x.contact_id]),
+    [["quiz", "teen@x.com", "Tia Park", "+1 555 0300", "931"], ["quiz_parent", "ann.park@x.com", "Ann Park", "+1 555 0301", "932"]]);
+  assert.equal(rows[0].detail, "Result: seeker · Parent: Ann Park (own card)");
+  assert.ok(pushes.some((p) => p.title === "Parent (from quiz): Ann Park" && /Parent of Tia Park · Result: seeker · Call first/.test(p.body)));
+  assert.ok(pushes.some((p) => p.title === "Quiz completed: Tia Park"));
+
+  const feed = await LA.feedFor("advisor@pd.org");
+  const parentCard = feed.events.find((e) => e.type === "quiz_parent" && e.email === "ann.park@x.com");
+  const studentCard = feed.events.find((e) => e.type === "quiz" && e.email === "teen@x.com");
+  assert.ok(parentCard && !parentCard.mergedInto && studentCard && !studentCard.mergedInto, "separate cards");
+  assert.equal(parentCard.firstStep.action, "Call");
+  assert.equal(studentCard.firstStep.action, "Text");
+  assert.equal(parentCard.suggest.track, "P");
+  assert.equal(parentCard.suggest.action, "Text", "after the first call, the playbook's next step");
+
+  // Calling the parent sets their next step as a HubSpot task on the parent's contact; the student's card is untouched.
+  const done = await LA.logContact(parentCard.id, { outcome: "Spoke to them", next: { at: inDays(1), action: "Text" } }, megan);
+  assert.ok(done.followUp);
+  const task = Object.values(hub.tasks).find((t) => t.contact === "932");
+  assert.ok(task, "task on the parent");
+  assert.ok(!Object.values(hub.tasks).some((t) => t.contact === "931" && /Ann/.test(t.hs_task_body || "")));
+  const after = await LA.feedFor("advisor@pd.org");
+  assert.ok(!after.events.find((e) => e.id === studentCard.id).handledAt, "student still to contact");
+});
+
 let failed = 0;
 try {
   for (const [name, fn] of tests) {

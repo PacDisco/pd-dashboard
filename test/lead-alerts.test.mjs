@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   appDetail, autoCloseReason, buildDigest, buildPush, buildReminder, newLeadSetAt, stats, suppressDuplicateLeads, hubspotUrl,
   suggestNext, validateContact, buildFollowUpPush, TRACKS, personKey, collapseByPerson, formTier, parseAircallText,
+  quizCandidates, firstStep, TRACK_FOR,
 } from "../netlify/functions/_shared/lead-alerts.mjs";
 
 const tests = [];
@@ -226,6 +227,33 @@ test("Aircall texts logged in HubSpot: in or out, the line, and what they said",
   assert.equal(parseAircallText("<p>WhatsApp message Received from Ana on PD WhatsApp</p><p>Message: hola</p>").kind, "WhatsApp");
   assert.equal(parseAircallText("Called them back"), null);
   assert.equal(autoCloseReason({ type: "text", occurred_at: "2026-12-08T01:00:00Z" }, { notes_last_contacted: "2026-12-08T03:00:00Z" }), null, "texts close when we text back");
+});
+
+test("quizCandidates: a parent on the quiz gets their own card, track P, call first", () => {
+  const r = { id: "u1", email: "Sam@x.org", first_name: "Sam", last_name: "Lee", phone: "+1 555 0100", archetype: "seeker", hubspot_contact_id: "11",
+    parent_name: { first: "Ann", last: "Lee" }, parent_email: " ANN@x.org ", parent_phone: { cc: "1", number: "555 0101" }, parent_contact_id: "22" };
+  const [s, p, extra] = quizCandidates(r, 1000);
+  assert.equal(extra, undefined);
+  assert.deepEqual([s.id, s.type, s.contact_id, s.detail], ["quiz:u1", "quiz", "11", "Result: seeker · Parent: Ann Lee (own card)"]);
+  assert.deepEqual([p.id, p.type, p.email, p.name, p.phone, p.contact_id, p.at, p.ref_id], ["quizp:u1", "quiz_parent", "ann@x.org", "Ann Lee", "+1 555 0101", "22", 1000, "u1"]);
+  assert.match(p.detail, /^Parent of Sam Lee · Result: seeker · Call first$/);
+  assert.notEqual(personKey(s), personKey(p), "two people, two cards");
+  assert.equal(collapseByPerson([{ ...s, occurred_at: "2026-01-01" }, { ...p, occurred_at: "2026-01-01" }]).length, 2);
+  // The parent's track starts with a call; the student's stays on track A (text first).
+  assert.equal(TRACK_FOR.quiz_parent, "P");
+  assert.equal(firstStep("quiz_parent").action, "Call");
+  assert.equal(firstStep("quiz").action, "Text");
+  assert.equal(suggestNext("quiz_parent", T("2026-03-02T09:00:00Z"), T("2026-03-02T12:00:00Z")).action, "Text", "after the first call: day 1 text");
+  assert.equal(suggestNext("quiz_parent", T("2026-03-02T09:00:00Z"), T("2026-03-04T12:00:00Z")).action, "Call", "day 3 call");
+  assert.ok(TRACKS.P.steps.every((st) => st.action === "Close" || ["Call", "Text", "Email"].includes(st.action)));
+});
+
+test("quizCandidates: no parent email, a bad one, or the student's own → only the student", () => {
+  const base = { id: "u2", email: "jo@x.org", first_name: "Jo", archetype: "" };
+  for (const extra of [{}, { parent_name: { first: "X" } }, { parent_email: "nope" }, { parent_email: "JO@x.org" }]) {
+    const out = quizCandidates({ ...base, ...extra }, 5);
+    assert.equal(out.length, 1); assert.equal(out[0].detail, "");
+  }
 });
 
 let failed = 0;

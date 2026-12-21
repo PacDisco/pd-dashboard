@@ -11,6 +11,7 @@ shows a red count of what's new since the advisor last opened it.
 | **Application started** | new row in Neon `applications` (pd-apply step 1) | every 2 min |
 | **Application submitted** | `applications.step2_at` set | every 2 min |
 | **Quiz completed** | new row in Neon `quiz_responses` | every 2 min |
+| **Parent (from quiz)** | a parent email on the quiz's details page (`quiz_responses.answers.parentEmail`) — its own card, separate from the student's | every 2 min |
 | **New lead** | a contact with `company_tag = Pacific Discovery` whose `hs_lead_status` is set to NEW (booklet, popup, Zapier, manual…) | every 2 min |
 
 - pd-apply resets lead status to NEW itself, so a **New lead** alert is dropped if
@@ -230,7 +231,10 @@ one (the "Lead follow-up playbook" doc).
   other.
 - The next step is **pre-filled from the playbook track** for that alert type:
   new lead and quiz → track A, application started → B, application submitted
-  (fee unpaid) → C. A day-based follow-up lands at 10am that day. Quick picks:
+  (fee unpaid) → C. A parent named on the quiz → track P (Parent): call first on
+  day 0, then text (day 1), call (3), email (7), call (10), decide (14). The
+  parent's follow-ups are HubSpot tasks on the parent's own contact, which
+  pd-apply creates and links to the student with the "Parent" label. A day-based follow-up lands at 10am that day. Quick picks:
   Playbook · Tomorrow · In 3 days · Next week, or any date and time.
 - **No next follow-up** needs a reason: Interview booked · Applied · Paid · Not
   interested · Unresponsive (day 14) · Out of market · Wrong number. That

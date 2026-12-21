@@ -52,6 +52,7 @@ export const TYPES = {
   call:          { label: "Missed call",           short: "Missed call", rank: 1, digest: ["missed call", "missed calls"] },
   app_started:   { label: "Application started",   short: "Started app", rank: 2, digest: ["started application", "started applications"] },
   quiz:          { label: "Quiz completed",        short: "Quiz",        rank: 3, digest: ["quiz", "quizzes"] },
+  quiz_parent:   { label: "Parent (from quiz)",    short: "Parent",      rank: 3, digest: ["parent", "parents"] },
   form:          { label: "Form submitted",        short: "Form",        rank: 4, digest: ["form", "forms"] },
   new_lead:      { label: "New lead",              short: "New lead",    rank: 5, digest: ["new lead", "new leads"] },
 };
@@ -109,7 +110,8 @@ export const CLOSE_REASONS = ["Interview booked", "Applied", "Paid", "Not intere
 
 // The tracks in the "Lead follow-up playbook" doc. `day` counts from when the
 // alert came in. Track A: new lead, quiz. B: application started, not finished.
-// C: application done, fee not paid.
+// C: application done, fee not paid. P: a parent named on the quiz — their own
+// card and HubSpot contact, starting with a phone call.
 export const TRACKS = {
   A: { name: "New lead", steps: [
     { day: 0, action: "Text" }, { day: 1, action: "Call + text" }, { day: 3, action: "Text" },
@@ -119,13 +121,25 @@ export const TRACKS = {
     { day: 0, action: "Text" }, { day: 1, action: "Call", note: "Offer to help finish it" }, { day: 3, action: "Text" },
     { day: 7, action: "Call" }, { day: 10, action: "Text", note: "Closing text" }, { day: 14, action: "Close", note: "No reply: mark Unresponsive" },
   ] },
+  P: { name: "Parent (from quiz)", steps: [
+    { day: 0, action: "Call", note: "Call first — introduce Pacific Discovery and their student's quiz result" },
+    { day: 1, action: "Text", note: "Missed them? Text and offer a time to talk" }, { day: 3, action: "Call" },
+    { day: 7, action: "Email", note: "Program info and costs" }, { day: 10, action: "Call", note: "Last try by phone" },
+    { day: 14, action: "Close", note: "No reply: mark Unresponsive" },
+  ] },
   C: { name: "Application done, fee not paid", steps: [
     { day: 0, action: "Call + text" }, { day: 1, action: "Text parent", note: "Text or call the parent" },
     { day: 3, action: "Call", note: "Ask what's in the way" }, { day: 7, action: "Call parent", note: "Call the student and the parent" },
     { day: 12, action: "Text", note: "Keep it open?" }, { day: 14, action: "Close", note: "Keep open with a date, or withdraw with a reason" },
   ] },
 };
-export const TRACK_FOR = { new_lead: "A", quiz: "A", form: "A", reply: "A", message: "A", text: "A", call: "A", app_started: "B", app_submitted: "C" };
+export const TRACK_FOR = { new_lead: "A", quiz: "A", form: "A", reply: "A", message: "A", text: "A", call: "A", app_started: "B", app_submitted: "C", quiz_parent: "P" };
+
+/** The playbook's first step (day 0) for an alert type: what the card starts with. */
+export function firstStep(type) {
+  const step = TRACKS[TRACK_FOR[type] || "A"].steps[0];
+  return { action: step.action, note: step.note || "" };
+}
 
 /**
  * The playbook's next step for an alert of `type` that came in at
@@ -957,7 +971,9 @@ export async function neonCandidates(sinceIso) {
          FROM applications
         WHERE step2_at > $1 AND status <> 'withdrawn'
         ORDER BY 1 LIMIT 200`, [sinceIso]),
-    q(`SELECT id, email, first_name, last_name, phone, archetype, hubspot_contact_id, created_at AS t
+    q(`SELECT id, email, first_name, last_name, phone, archetype, hubspot_contact_id, created_at AS t,
+              answers->'parentName' AS parent_name, answers->>'parentEmail' AS parent_email,
+              answers->'parentPhone' AS parent_phone, sync->'parent'->>'contactId' AS parent_contact_id
          FROM quiz_responses
         WHERE created_at > $1
         ORDER BY 1 LIMIT 200`, [sinceIso]),
@@ -970,10 +986,41 @@ export async function neonCandidates(sinceIso) {
     ...submitted.map((r) => ({ id: `app2:${r.id}`, type: "app_submitted", at: ms(r.t), email: clean(r.email),
       name: fullName(r.first_name, r.last_name), phone: clean(r.phone), contact_id: clean(r.hubspot_contact_id) || null,
       detail: appDetail(r), source: "", ref_id: String(r.id) })),
-    ...quizzes.map((r) => ({ id: `quiz:${r.id}`, type: "quiz", at: ms(r.t), email: clean(r.email),
-      name: fullName(r.first_name, r.last_name), phone: clean(r.phone), contact_id: clean(r.hubspot_contact_id) || null,
-      detail: clean(r.archetype) ? `Result: ${clean(r.archetype)}` : "", source: "", ref_id: String(r.id) })),
+    ...quizzes.flatMap((r) => quizCandidates(r, ms(r.t))),
   ].filter((c) => Number.isFinite(c.at));
+}
+
+const phoneText = (p) => {
+  if (!p) return "";
+  if (typeof p === "string") return clean(p);
+  const n = clean(p.number);
+  return n ? [p.cc ? `+${String(p.cc).replace(/\D/g, "")}` : "", n].filter(Boolean).join(" ") : "";
+};
+
+/**
+ * A quiz response → its alert, plus a separate "Parent (from quiz)" alert when
+ * a parent email was given on the details page (not the student's own). The
+ * parent is their own person: own card, own HubSpot contact (pd-apply creates
+ * it and links it to the student), own follow-up chain on track P — call first.
+ * Pure (tested).
+ */
+export function quizCandidates(r, at) {
+  const student = fullName(r.first_name, r.last_name);
+  const studentEmail = clean(r.email);
+  const pEmail = clean(r.parent_email).toLowerCase();
+  const hasParent = !!pEmail && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(pEmail) && pEmail !== studentEmail.toLowerCase();
+  const pn = r.parent_name && typeof r.parent_name === "object" ? r.parent_name : {};
+  const parent = fullName(pn.first, pn.last);
+  const result = clean(r.archetype) ? `Result: ${clean(r.archetype)}` : "";
+  const out = [{ id: `quiz:${r.id}`, type: "quiz", at, email: studentEmail,
+    name: student, phone: clean(r.phone), contact_id: clean(r.hubspot_contact_id) || null,
+    detail: [result, hasParent ? `Parent: ${parent || pEmail} (own card)` : ""].filter(Boolean).join(" · "), source: "", ref_id: String(r.id) }];
+  if (hasParent) {
+    out.push({ id: `quizp:${r.id}`, type: "quiz_parent", at, email: pEmail,
+      name: parent, phone: phoneText(r.parent_phone), contact_id: clean(r.parent_contact_id) || null,
+      detail: [`Parent of ${student || studentEmail}`, result, "Call first"].filter(Boolean).join(" · "), source: "", ref_id: String(r.id) });
+  }
+  return out;
 }
 
 // ── access ──────────────────────────────────────────────────────────────────
@@ -1591,6 +1638,7 @@ export async function feedFor(email, now = Date.now()) {
     e._lastDone = Math.max(Date.parse(e.handledAt || 0) || 0, ...mine.filter((f) => f.done_at).map((f) => Date.parse(iso(f.done_at))));
     e._openFus = open.length;
     e.suggest = suggestNext(e.type, occurred, now);
+    e.firstStep = firstStep(e.type);
     e.also = [];
   }
 
