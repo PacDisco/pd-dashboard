@@ -92,6 +92,29 @@ try {
   await page.waitForTimeout(2500);
   const pf = (await pool.query(`SELECT draft FROM apply_forms WHERE id='pd-quiz'`)).rows[0].draft.steps.find((x) => x.key === 'contact').sections[0].fields;
   assert.deepEqual(pf.slice(3).map((f) => [f.key, f.type, !!f.required]), [['parentName', 'fullname', false], ['parentEmail', 'email', false], ['parentPhone', 'phone', false]]);
+
+  // Result email tab: the parent email has its own switch, wording and preview.
+  await page.click('[data-tab=email]');
+  await page.waitForSelector('[data-aud=parent]');
+  await page.click('[data-aud=parent]');
+  await page.waitForSelector('[data-aud=parent][aria-selected=true]');
+  assert.equal(await page.locator('.notice--warn:has-text("doesn\'t ask for a parent email")').count(), 0, 'parent fields are on the details page');
+  await page.check('#em-on');
+  await page.waitForSelector('#em-switch.on');
+  await page.fill('#em-subject', 'For {first_name}: {student_name} got {result}');
+  await page.locator('[data-ek] [data-ef=text]').first().fill('{student_name} would thrive outdoors, {first_name}.');
+  await page.waitForFunction(() => /^For Jordan: Alex got /.test(document.querySelector('#em-subj-out')?.textContent || ''));
+  await page.waitForFunction(() => /Alex would thrive outdoors, Jordan\./.test(document.querySelector('#em-frame')?.srcdoc || ''));
+  await page.click('[data-aud=student]');
+  await page.waitForFunction(() => !/Jordan/.test(document.querySelector('#em-subj-out')?.textContent || 'Jordan'));
+  await page.waitForTimeout(2500);
+  const es = (await pool.query(`SELECT draft FROM apply_forms WHERE id='pd-quiz'`)).rows[0].draft;
+  assert.equal(es.settings.parentEmail.on, true);
+  assert.equal(es.settings.parentEmail.subject, 'For {first_name}: {student_name} got {result}');
+  assert.equal(es.archetypes[0].parentEmail.text, '{student_name} would thrive outdoors, {first_name}.');
+  assert.ok(!es.settings.resultEmail?.on, 'student email untouched');
+  if (SHOTS) { await page.click('[data-aud=parent]'); await page.waitForTimeout(400); await page.screenshot({ path: `${SHOTS}/quiz-parent-email.png`, fullPage: false }); }
+  await page.click('[data-tab=questions]').catch(() => {});
   if (SHOTS) { await page.click('[data-dfield="2"] [data-toggle]'); await page.locator('#details').scrollIntoViewIfNeeded(); await page.evaluate(() => document.querySelector('#details').scrollIntoView()); await page.screenshot({ path: `${SHOTS}/quiz-details.png` }); }
   await page.click('.qcard[data-sec="0"] [data-toggle]');
   // un-score "Adventure and fun" for Adventurer, then re-score

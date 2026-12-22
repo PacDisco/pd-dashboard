@@ -217,8 +217,8 @@ export default async (req, context, deps = {}) => {
       case "discard": return await discard(user, fid);
       case "restore": return await restore(body, user, fid);
       case "quiz-resync": return await quizResync(body);
-      case "quiz-email-test": return await quizEmail("email-test", { schema: body.draft, archetype: body.archetype, to: user.email, firstName: String(user.name || "").split(/\s+/)[0] || "" });
-      case "quiz-email-resend": return await quizEmail("email-send", { id: body.id });
+      case "quiz-email-test": return await quizEmail("email-test", { schema: body.draft, archetype: body.archetype, to: user.email, firstName: String(user.name || "").split(/\s+/)[0] || "", audience: body.audience === "parent" ? "parent" : "student" });
+      case "quiz-email-resend": return await quizEmail("email-send", { id: body.id, audience: body.audience === "parent" ? "parent" : "student" });
       case "referral-resync": return await referralResync(body);
       case "referral-hubspot-setup": return await referralHubspotSetup(user);
       case "referral-links-settings": return await referralLinksSettings(body, user);

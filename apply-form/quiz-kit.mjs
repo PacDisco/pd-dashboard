@@ -112,8 +112,8 @@ export function publicQuiz(schema) {
     ...st,
     sections: (st.sections || []).map((sec) => ({ ...sec, fields: (sec.fields || []).map(({ hubspot, jfQid, ...f }) => f) })),
   }));
-  const { hubspotFormGuid, leadStatus, archetypeProperty, answersProperty, jotformFormId, resultEmail, ...settings } = schema.settings || {};
-  const archetypes = (schema.archetypes || []).map(({ email, ...a }) => a);
+  const { hubspotFormGuid, leadStatus, archetypeProperty, answersProperty, jotformFormId, resultEmail, parentEmail, ...settings } = schema.settings || {};
+  const archetypes = (schema.archetypes || []).map(({ email, parentEmail: pe, ...a }) => a);
   return { kind: 'quiz', title: schema.title, settings, archetypes, steps, programs: [], terms: [], lists: schema.lists || {} };
 }
 
@@ -169,6 +169,8 @@ export function lintQuiz(schema) {
 // blank line adds a line of space; links become clickable.
 //
 //   {first_name}  their first name ("there" if we don't have one)
+//   {student_name} the student's first name (in the parent email; in the
+//                 student's own email it's the same as {first_name})
 //   {result}      the result's name             {headline}  the result page heading
 //   {result_text} the result's email text, or (if it has none) its result page text
 //   {programs}    the programs picked for that result, as links
@@ -177,7 +179,7 @@ export function lintQuiz(schema) {
 //
 // {result_text}, {programs} and {button} are blocks: put each on its own line.
 
-export const RESULT_EMAIL_PLACEHOLDERS = ['first_name', 'result', 'headline', 'result_text', 'programs', 'button', 'link'];
+export const RESULT_EMAIL_PLACEHOLDERS = ['first_name', 'student_name', 'result', 'headline', 'result_text', 'programs', 'button', 'link'];
 const BLOCK_TOKENS = ['result_text', 'programs', 'button'];
 export const EMAIL_LOGO = 'https://comms.pureexploration.nz/hs-fs/hubfs/PD-Logo-Colour-Stacked.png?width=560&upscale=true&name=PD-Logo-Colour-Stacked.png';
 export const DEFAULT_RESULT_EMAIL = {
@@ -198,10 +200,37 @@ Want to talk it through? Just reply to this email and one of our advisors will h
 The Pacific Discovery team`,
 };
 
-/** The email settings with defaults filled in. */
-export function resultEmailSettings(schema) {
-  const e = schema?.settings?.resultEmail || {};
-  return { on: !!e.on, subject: e.subject ?? DEFAULT_RESULT_EMAIL.subject, body: e.body ?? DEFAULT_RESULT_EMAIL.body };
+// The parent email: sent to the parent / guardian given on the details page
+// (settings.parentEmail, and each result's optional parentEmail { subject, text }).
+// {first_name} is the parent's first name, {student_name} the student's.
+// {result_text} is the result's parent wording, else its student wording, else
+// its result page text.
+export const DEFAULT_PARENT_EMAIL = {
+  on: false,
+  subject: "{student_name}'s gap year quiz result: {result}",
+  body: `Hi {first_name},
+
+{student_name} just took the Pacific Discovery gap year quiz and gave us your details, so we wanted you to see their result too: {result}.
+
+Here's what it says:
+
+{result_text}
+
+{programs}
+
+We know a gap year is a big decision for the whole family. One of our advisors will be in touch to answer your questions about the programs, safety and costs — or just reply to this email.
+
+{button}
+
+The Pacific Discovery team`,
+};
+
+/** The email settings with defaults filled in. audience: 'student' (default) or 'parent'. */
+export function resultEmailSettings(schema, audience = 'student') {
+  const parent = audience === 'parent';
+  const e = (parent ? schema?.settings?.parentEmail : schema?.settings?.resultEmail) || {};
+  const d = parent ? DEFAULT_PARENT_EMAIL : DEFAULT_RESULT_EMAIL;
+  return { on: !!e.on, subject: e.subject ?? d.subject, body: e.body ?? d.body };
 }
 
 const escE = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -277,27 +306,37 @@ function buttonHtml(label, href) {
 
 /** Problems with the email settings, as lint messages. Pure. */
 export function lintResultEmail(schema) {
+  return [...lintOneEmail(schema, 'student'), ...lintOneEmail(schema, 'parent')];
+}
+function lintOneEmail(schema, audience) {
   const out = [];
-  const e = resultEmailSettings(schema);
+  const parent = audience === 'parent';
+  const name = parent ? 'parent email' : 'result email';
+  const Name = parent ? 'Parent email' : 'Result email';
+  const own = (a) => (parent ? a.parentEmail : a.email);
+  const e = resultEmailSettings(schema, audience);
   const check = (where, text) => {
     const bad = [...new Set([...String(text || '').matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((k) => !RESULT_EMAIL_PLACEHOLDERS.includes(k)))];
     if (bad.length) out.push({ level: 'error', message: `${where}: unknown placeholder {${bad.join('}, {')}}. You can use {${RESULT_EMAIL_PLACEHOLDERS.join('}, {')}}.` });
   };
-  check('Result email subject', e.subject);
-  check('Result email', e.body);
+  check(`${Name} subject`, e.subject);
+  check(Name, e.body);
   for (const a of schema?.archetypes || []) {
-    check(`"${a.name || a.key}" email subject`, a.email?.subject);
-    const t = String(a.email?.text || '');
-    check(`"${a.name || a.key}" email text`, t);
-    if (/\{(result_text|button|programs)\}/.test(t)) out.push({ level: 'error', message: `"${a.name || a.key}" email text can't contain {result_text}, {programs} or {button} — those go in the shared email.` });
+    check(`"${a.name || a.key}" ${name} subject`, own(a)?.subject);
+    const t = String(own(a)?.text || '');
+    check(`"${a.name || a.key}" ${name} text`, t);
+    if (/\{(result_text|button|programs)\}/.test(t)) out.push({ level: 'error', message: `"${a.name || a.key}" ${name} text can't contain {result_text}, {programs} or {button} — those go in the shared email.` });
   }
   if (e.on) {
-    if (!String(e.subject).trim()) out.push({ level: 'error', message: 'The result email needs a subject (or turn it off).' });
-    if (!String(e.body).trim()) out.push({ level: 'error', message: 'The result email is empty (or turn it off).' });
-    else if (!/\{result_text\}/.test(e.body)) out.push({ level: 'warn', message: 'The result email has no {result_text}, so it won\'t change with the result.' });
+    if (!String(e.subject).trim()) out.push({ level: 'error', message: `The ${name} needs a subject (or turn it off).` });
+    if (!String(e.body).trim()) out.push({ level: 'error', message: `The ${name} is empty (or turn it off).` });
+    else if (!/\{result_text\}/.test(e.body)) out.push({ level: 'warn', message: `The ${name} has no {result_text}, so it won't change with the result.` });
     for (const tok of BLOCK_TOKENS) {
-      if (String(e.body).split(/\n{2,}/).some((p) => p.includes(`{${tok}}`) && p.trim() !== `{${tok}}`)) out.push({ level: 'warn', message: `In the result email, put {${tok}} on a line of its own.` });
+      if (String(e.body).split(/\n{2,}/).some((p) => p.includes(`{${tok}}`) && p.trim() !== `{${tok}}`)) out.push({ level: 'warn', message: `In the ${name}, put {${tok}} on a line of its own.` });
     }
+  }
+  if (parent && e.on && !(schema?.steps || []).some((st) => (st.sections || []).some((sec) => (sec.fields || []).some((f) => f.key === 'parentEmail')))) {
+    out.push({ level: 'warn', message: 'The parent email is on, but the details page doesn\'t ask for a parent email, so it never sends.' });
   }
   return out;
 }
@@ -307,18 +346,21 @@ export function lintResultEmail(schema) {
  * such result. `site` = the apply site (for the button), `logo` = logo URL.
  * Used by pd-apply to send and by the dashboard to preview. Pure.
  */
-export function renderResultEmail(schema, archetypeKey, { firstName = '', site = '', logo = EMAIL_LOGO } = {}) {
+export function renderResultEmail(schema, archetypeKey, { firstName = '', site = '', logo = EMAIL_LOGO, audience = 'student', studentName = '' } = {}) {
   const a = archetypeByKey(schema, archetypeKey);
   if (!a) return null;
-  const e = resultEmailSettings(schema);
+  const parent = audience === 'parent';
+  const e = resultEmailSettings(schema, audience);
   const first = String(firstName || '').trim() || 'there';
+  // In the parent email {first_name} is the parent; {student_name} is always the student.
+  const student = String(parent ? studentName : firstName || '').trim() || (parent ? 'Your student' : 'there');
   const href = resultButtonUrl(a, site);
   const label = a.ctaLabel || 'Start your application';
-  const own = String(a.email?.text || '').trim();
+  const own = String((parent && a.parentEmail?.text) || a.email?.text || '').trim();
   const pageHtml = String(a.html || '');
   const block = PROGRAMS_BLOCK.exec(pageHtml);
   const pageBody = pageHtml.replace(PROGRAMS_BLOCK, '').trim();
-  const inline = { first_name: first, result: a.name || '', headline: a.headline || a.name || '', link: href };
+  const inline = { first_name: first, student_name: student, result: a.name || '', headline: a.headline || a.name || '', link: href };
   const fillText = (t) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (k in inline ? inline[k] : m));
 
   const resultHtml = own ? textBlocks(fillText(own)) : emailSafeHtml(pageBody);
@@ -331,7 +373,9 @@ export function renderResultEmail(schema, archetypeKey, { firstName = '', site =
     button: { html: buttonHtml(label, href), text: `${label}: ${href}` },
   };
 
-  const subject = fillText(String(a.email?.subject || '').trim() || e.subject).replace(/\s+/g, ' ').trim();
+  const subject = fillText(String((parent ? a.parentEmail?.subject : a.email?.subject) || '').trim() || e.subject).replace(/\s+/g, ' ').trim();
+  const kicker = parent ? `${student}'s quiz result` : 'Your quiz result';
+  const why = parent ? `You're getting this because ${student} gave your email as their parent or guardian on our gap year quiz.` : "You're getting this because you took our gap year quiz.";
   const htmlParts = []; const textParts = [];
   for (const { text: p, gap } of paragraphs(e.body)) {
     const only = /^\s*\{(result_text|programs|button)\}\s*$/.exec(p);
@@ -350,13 +394,13 @@ export function renderResultEmail(schema, archetypeKey, { firstName = '', site =
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#ffffff;border:1px solid #e1e6e8;border-radius:12px;font-family:Arial,Helvetica,sans-serif">
   <tr><td align="center" style="padding:26px 28px 18px;border-bottom:4px solid #288195;border-radius:12px 12px 0 0">${logo ? `<img src="${escE(logo)}" width="220" alt="Pacific Discovery" style="display:block;width:220px;max-width:70%;height:auto;border:0">` : '<strong style="font-size:20px;color:#288195">Pacific Discovery</strong>'}</td></tr>
   <tr><td style="padding:26px 28px 12px">
-    <p style="margin:0 0 6px;font-size:13px;font-weight:bold;color:#4f7f22;text-transform:uppercase;letter-spacing:.04em">Your quiz result</p>
-    <h1 style="margin:0 0 18px;font-family:Georgia,'Times New Roman',serif;font-weight:normal;font-size:28px;line-height:1.2;color:#212121">${escE(inline.headline)}</h1>
+    <p style="margin:0 0 6px;font-size:13px;font-weight:bold;color:#4f7f22;text-transform:uppercase;letter-spacing:.04em">${escE(kicker)}</p>
+    <h1 style="margin:0 0 18px;font-family:Georgia,'Times New Roman',serif;font-weight:normal;font-size:28px;line-height:1.2;color:#212121">${escE(parent ? (a.name || inline.headline) : inline.headline)}</h1>
     ${htmlParts.join('\n    ')}
   </td></tr>
 </table>
-<p style="font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#8a9296;margin:14px 0 0">Pacific Discovery · EDA Group Limited · <a href="https://www.pacificdiscovery.org" style="color:#8a9296">pacificdiscovery.org</a><br>You're getting this because you took our gap year quiz.</p>
+<p style="font-family:Arial,Helvetica,sans-serif;font-size:11px;color:#8a9296;margin:14px 0 0">Pacific Discovery · EDA Group Limited · <a href="https://www.pacificdiscovery.org" style="color:#8a9296">pacificdiscovery.org</a><br>${escE(why)}</p>
 </td></tr></table></body></html>`;
-  const text = `${textParts.join('\n\n')}\n\n—\nPacific Discovery · pacificdiscovery.org\nYou're getting this because you took our gap year quiz.`;
+  const text = `${textParts.join('\n\n')}\n\n—\nPacific Discovery · pacificdiscovery.org\n${why}`;
   return { subject, text, html };
 }
