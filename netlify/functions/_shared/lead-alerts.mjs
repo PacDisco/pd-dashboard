@@ -19,6 +19,11 @@
 //   HubSpot shows a logged call/email/meeting after the alert
 //   (notes_last_contacted) or the lead status moves off NEW.
 //
+// PAID, AND MUTING
+//   Anyone who has paid the application fee or more for an upcoming trip is
+//   marked Paid (paid_at on their alerts) and can be muted for a week: hidden
+//   and not pinged until muted_until, then back in To do.
+//
 // AVAILABLE HOURS
 //   Each person sets when they want alerts (default 24/7). Outside those hours
 //   nothing is pushed to their phones; the moment their hours start, one
@@ -203,7 +208,14 @@ export function _setDepsForTests({ sql, fetchImpl, push, access } = {}) {
   if (push !== undefined) _push = push;
   if (access !== undefined) _access = access;
   _schemaReady = null;
+  _paidStages = null;
 }
+
+export const MUTE_DAYS = 7;
+// SQL: not muted right now; and when an alert (re)started — when it came in, or
+// when its mute ended if it was still waiting then.
+const UNMUTED = (a) => `(${a}.muted_until IS NULL OR ${a}.muted_until <= now())`;
+const STARTED = (a) => `greatest(${a}.detected_at, CASE WHEN ${a}.handled_at IS NULL THEN ${a}.muted_until END)`;
 
 export function db() {
   if (_sql) return _sql;
@@ -277,6 +289,10 @@ export const SCHEMA_SQL = [
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS closed_at TIMESTAMPTZ`,
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS merged_into TEXT`,
   `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS tier TEXT`,
+  // paid_at: the person has paid (app fee or more), so they can be muted.
+  // muted_until: hidden until then (copied from lead_alert_mutes).
+  `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ`,
+  `ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS muted_until TIMESTAMPTZ`,
   `CREATE TABLE IF NOT EXISTS lead_alert_followups (
      id               BIGSERIAL PRIMARY KEY,
      event_id         TEXT NOT NULL,
@@ -319,6 +335,16 @@ export const SCHEMA_SQL = [
      created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
      created_by     TEXT,
      created_email  TEXT
+   )`,
+  `CREATE TABLE IF NOT EXISTS lead_alert_mutes (
+     person_key   TEXT PRIMARY KEY,
+     event_id     TEXT NOT NULL,
+     email        TEXT,
+     contact_id   TEXT,
+     name         TEXT,
+     muted_until  TIMESTAMPTZ NOT NULL,
+     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+     created_by   TEXT
    )`,
 ];
 
@@ -476,10 +502,11 @@ export function buildReminder(events, badge, now = Date.now(), startMs = null) {
   }
   const e = list[0];
   const occurred = Date.parse(e.occurred_at);
-  const base = Math.max(occurred, startMs || 0);
+  const muteEnd = e.muted_until ? Date.parse(iso(e.muted_until)) : 0;
+  const base = Math.max(occurred, startMs || 0, muteEnd);
   const mins = Math.round((now - base) / 60_000);
   const left = FOLLOW_UP_MIN - mins;
-  const since = base > occurred ? `came in while you were off; your hours started ${mins} min ago` : `${mins} min ago`;
+  const since = muteEnd && base === muteEnd && base > occurred ? `is back: the mute ended ${mins} min ago` : base > occurred ? `came in while you were off; your hours started ${mins} min ago` : `${mins} min ago`;
   return {
     title: `Still waiting: ${e.name || e.email || "a lead"}`,
     body: `${(TYPES[e.type] || {}).label || "Lead"} ${since} — ${left > 0 ? `${left} min left in the hour` : "past the hour"}`,
@@ -1098,7 +1125,7 @@ export async function unseenCounts(emails) {
   const rows = await q(
     `SELECT u.email,
             (SELECT count(*) FROM lead_alert_events e
-              WHERE e.detected_at > coalesce(s.seen_at, now() - interval '${FEED_DAYS} days'))::int AS n
+              WHERE ${UNMUTED("e")} AND ${STARTED("e")} > coalesce(s.seen_at, now() - interval '${FEED_DAYS} days'))::int AS n
        FROM unnest($1::text[]) AS u(email)
        LEFT JOIN lead_alert_seen s ON s.email = u.email`, [list]);
   return new Map(rows.map((r) => [r.email, Number(r.n) || 0]));
@@ -1199,9 +1226,9 @@ async function reminderPass(now, report) {
     const start = p?.online_since ? iso(p.online_since) : "1970-01-01T00:00:00.000Z";
     const due = await q(
       `SELECT e.* FROM lead_alert_events e
-        WHERE e.handled_at IS NULL AND e.tier IS DISTINCT FROM 'low'
-          AND greatest(e.detected_at, $2::timestamptz) <= $3
-          AND greatest(e.detected_at, $2::timestamptz) > $4
+        WHERE e.handled_at IS NULL AND ${UNMUTED("e")} AND e.tier IS DISTINCT FROM 'low'
+          AND greatest(${STARTED("e")}, $2::timestamptz) <= $3
+          AND greatest(${STARTED("e")}, $2::timestamptz) > $4
           AND NOT EXISTS (SELECT 1 FROM lead_alert_reminders r WHERE r.event_id = e.id AND r.email = $1)
         ORDER BY e.occurred_at`, [email, start, cutoff, floor]);
     if (!due.length) continue;
@@ -1260,8 +1287,8 @@ async function availabilityFor(row, now) {
   if (!flipped.length) return false;
   const offSince = flipped[0].offline_since ? iso(flipped[0].offline_since) : new Date(now - 24 * 3600_000).toISOString();
   const waiting = await q(
-    `SELECT * FROM lead_alert_events WHERE handled_at IS NULL AND detected_at >= $1 AND tier IS DISTINCT FROM 'low'
-       AND occurred_at > now() - interval '${FEED_DAYS} days' ORDER BY occurred_at DESC LIMIT 100`, [offSince]);
+    `SELECT * FROM lead_alert_events e WHERE handled_at IS NULL AND ${UNMUTED("e")} AND ${STARTED("e")} >= $1 AND tier IS DISTINCT FROM 'low'
+       AND greatest(occurred_at, muted_until) > now() - interval '${FEED_DAYS} days' ORDER BY occurred_at DESC LIMIT 100`, [offSince]);
   if (!waiting.length) return false;
   const list = collapseByPerson(waiting.map((e) => ({ ...e, occurred_at: iso(e.occurred_at) }))).map((g) => g.primary);
   await pushToAll((email, badge) => buildDigest(list, badge, { now }), { onlyEmail: row.email, now });
@@ -1299,16 +1326,17 @@ export async function baseline(key = "since") {
 async function insertEvents(cands) {
   if (!cands.length) return [];
   const rows = await q(
-    `INSERT INTO lead_alert_events (id, type, occurred_at, email, name, phone, contact_id, detail, source, ref_id, tier)
+    `INSERT INTO lead_alert_events (id, type, occurred_at, email, name, phone, contact_id, detail, source, ref_id, tier, paid_at, muted_until)
      SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(
        id text, type text, occurred_at timestamptz, email text, name text, phone text,
-       contact_id text, detail text, source text, ref_id text, tier text)
+       contact_id text, detail text, source text, ref_id text, tier text, paid_at timestamptz, muted_until timestamptz)
      ON CONFLICT (id) DO NOTHING
      RETURNING *`,
     [JSON.stringify(cands.map((c) => ({
       id: c.id, type: c.type, occurred_at: new Date(c.at).toISOString(), email: c.email || null,
       name: c.name || null, phone: c.phone || null, contact_id: c.contact_id || null,
       detail: c.detail || null, source: c.source || null, ref_id: c.ref_id || null, tier: c.tier || null,
+      paid_at: c.paid ? new Date().toISOString() : null, muted_until: c.muted_until || null,
     })))]);
   return rows;
 }
@@ -1393,9 +1421,28 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
     report.notLeads = skipped;
   } catch (e) { report.errors.push(`not-leads: ${e.message}`); }
 
+  // 4c. Mark people who've paid. New activity from someone muted is stored but
+  //     stays hidden, and isn't pushed, until the mute ends.
+  try {
+    const paid = await paidLookup(cands, now);
+    const mutes = await activeMutes();
+    for (const c of cands) {
+      c.paid = paid.get(c.id) === true;
+      if (paid.get(c.id) !== false) c.muted_until = mutes.find((m) => samePerson(m, c))?.muted_until || null;
+    }
+    if (paid.error) report.errors.push(`paid: ${paid.error}`);
+  } catch (e) { report.errors.push(`paid: ${e.message}`); }
+
   // 5. Store. Only rows inserted by THIS pass get pushed.
-  const fresh = await insertEvents(cands);
+  const stored = await insertEvents(cands);
+  const fresh = stored.filter((e) => !e.muted_until);
   report.inserted = fresh.length;
+  report.mutedSkipped = stored.length - fresh.length;
+
+  // 5b. Keep the Paid mark current for everyone in the app.
+  try { await paidSweep(now, report); }
+  catch (e) { report.errors.push(`paid sweep: ${e.message}`); }
+
   report.newIds = fresh.map((e) => e.id);
 
   // 6. Push the new ones: one notification each for up to 3, else a summary.
@@ -1462,6 +1509,180 @@ export async function runScan({ now = Date.now(), log = console } = {}) {
 
   if (report.errors.length) log.warn?.("[lead-alerts] scan errors:", report.errors.join(" | "));
   return report;
+}
+
+// ── paid, and muting ────────────────────────────────────────────────────────
+
+// The five season pipelines. A deal only gets into one once the application fee
+// is paid (its first stage is "Application Fee Received"), so every stage counts
+// as paid except Closed Lost / Cancelled. Unpaid applicants live elsewhere.
+const PAID_PIPELINES = new Map([
+  ["694619955", "summer"], ["74958084", "fall"], ["74759274", "spring"], ["74958085", "fall"], ["74755425", "spring"],
+]);
+const UNPAID_STAGE = /lost|cancel|declin|withdr|refund/i;
+const SEASON_END_MONTH = { spring: 6, summer: 9, fall: 12 };
+
+/**
+ * Has this trip finished? A past student asking about a new trip is a lead
+ * again. No travel year: over once the payment/deal is a year old. Pure (tested).
+ */
+export function tripOver({ year, season, since } = {}, now = Date.now()) {
+  const y = Number((clean(year).match(/20\d\d/) || [])[0]);
+  if (!y) {
+    const t = Date.parse(since instanceof Date ? since.toISOString() : since || "");
+    return Number.isFinite(t) && now - t > 365 * 86_400_000;
+  }
+  const key = (clean(season).toLowerCase().match(/spring|summer|fall/) || [])[0];
+  return now >= Date.UTC(y, SEASON_END_MONTH[key] || 12, 1);   // the month after it ends
+}
+
+let _paidStages = null;   // stage ids that mean paid
+async function paidStages() {
+  if (_paidStages) return _paidStages;
+  const r = await hsReq("GET", "/crm/v3/pipelines/deals");
+  const set = new Set();
+  for (const p of r?.results || []) {
+    if (!PAID_PIPELINES.has(String(p.id))) continue;
+    for (const st of p.stages || []) if (!UNPAID_STAGE.test(st.label || "")) set.add(String(st.id));
+  }
+  if (set.size) _paidStages = set;
+  return set;
+}
+
+/** Of these contacts, the ones on a paid deal for a trip that isn't over (students, and parents on the deal). */
+async function paidContacts(contactIds, now) {
+  const ids = [...new Set(contactIds.map(clean).filter(Boolean))];
+  if (!ids.length) return new Set();
+  const dealsOf = new Map();
+  for (let i = 0; i < ids.length; i += 100) {
+    const r = await hs("/crm/v4/associations/contacts/deals/batch/read", { inputs: ids.slice(i, i + 100).map((id) => ({ id })) });
+    for (const row of r.results || []) if (row.from?.id) dealsOf.set(String(row.from.id), (row.to || []).map((t) => String(t.toObjectId)));
+  }
+  const dealIds = [...new Set([...dealsOf.values()].flat())];
+  if (!dealIds.length) return new Set();
+  const stages = await paidStages();
+  const paidDeals = new Set();
+  for (let i = 0; i < dealIds.length; i += 100) {
+    const r = await hs("/crm/v3/objects/deals/batch/read", { inputs: dealIds.slice(i, i + 100).map((id) => ({ id })), properties: ["pipeline", "dealstage", "travel_year", "createdate"] });
+    for (const d of r.results || []) {
+      const p = d.properties || {};
+      const season = PAID_PIPELINES.get(clean(p.pipeline));
+      if (season && stages.has(clean(p.dealstage)) && !tripOver({ year: p.travel_year, season, since: p.createdate }, now)) paidDeals.add(String(d.id));
+    }
+  }
+  return new Set([...dealsOf].filter(([, list]) => list.some((id) => paidDeals.has(id))).map(([id]) => id));
+}
+
+/**
+ * Who has paid the application fee or deposit: event id → true, false, or null
+ * when HubSpot couldn't be reached to say. From their pd-apply application
+ * (fee paid, or deposit paid/processing) or their HubSpot deal, which also
+ * covers fees and deposits paid another way. A parent named on a quiz counts as
+ * paid when their student has. `.error` is set if HubSpot failed.
+ */
+export async function paidLookup(events, now = Date.now()) {
+  const out = new Map();
+  if (!events.length) return out;
+  const apps = await q(
+    `SELECT lower(email) AS email, hubspot_contact_id, term, season, travel_year, coalesce(paid_at, updated_at) AS since
+       FROM applications
+      WHERE status <> 'withdrawn'
+        AND (paid_at IS NOT NULL OR to_jsonb(applications)->'enrolment'->'deposit'->>'status' IN ('paid', 'processing'))`);
+  const emails = new Set(), contacts = new Set();
+  for (const a of apps) {
+    if (tripOver({ year: a.travel_year, season: `${clean(a.season)} ${clean(a.term)}`, since: a.since }, now)) continue;
+    if (clean(a.email)) emails.add(clean(a.email));
+    if (clean(a.hubspot_contact_id)) contacts.add(clean(a.hubspot_contact_id));
+  }
+  // Parent (from quiz) → their student.
+  const refs = [...new Set(events.filter((e) => e.type === "quiz_parent" && e.ref_id).map((e) => String(e.ref_id)))];
+  const students = new Map((refs.length ? await q(
+    `SELECT id::text AS id, lower(email) AS email, hubspot_contact_id FROM quiz_responses WHERE id::text = ANY($1::text[])`, [refs]) : [])
+    .map((r) => [r.id, r]));
+  const people = (e) => {
+    const st = e.type === "quiz_parent" ? students.get(String(e.ref_id)) : null;
+    return { emails: [clean(e.email).toLowerCase(), clean(st?.email)].filter(Boolean), contacts: [clean(e.contact_id), clean(st?.hubspot_contact_id)].filter(Boolean) };
+  };
+  const rest = [];
+  for (const e of events) {
+    const p = people(e);
+    if (p.emails.some((x) => emails.has(x)) || p.contacts.some((x) => contacts.has(x))) out.set(e.id, true);
+    else rest.push([e.id, p.contacts]);
+  }
+  let deals = new Set();
+  if (hsToken()) {
+    try { deals = await paidContacts(rest.flatMap(([, c]) => c), now); }
+    catch (e) { deals = null; out.error = e.message; }
+  }
+  for (const [id, c] of rest) out.set(id, deals ? c.some((x) => deals.has(x)) : null);
+  return out;
+}
+
+/**
+ * Mark everyone in the app who has paid. If they stop counting as paid (deal
+ * cancelled, application withdrawn) the mark goes, and any mute with it. If
+ * HubSpot can't be reached, nobody already marked changes.
+ */
+async function paidSweep(now, report) {
+  const rows = await q(
+    `SELECT id, type, email, contact_id, ref_id, paid_at FROM lead_alert_events e
+      WHERE greatest(e.occurred_at, e.muted_until) > $1 OR EXISTS (SELECT 1 FROM lead_alert_followups f WHERE f.event_id = e.id
+              AND (f.done_at IS NULL OR f.done_at > $1))`, [new Date(now - FEED_DAYS * 86_400_000).toISOString()]);
+  const paid = await paidLookup(rows, now);
+  const mark = rows.filter((r) => !r.paid_at && paid.get(r.id) === true).map((r) => r.id);
+  const gone = rows.filter((r) => r.paid_at && paid.get(r.id) === false);
+  if (mark.length) await q(`UPDATE lead_alert_events SET paid_at = now() WHERE id = ANY($1::text[])`, [mark]);
+  if (gone.length) {
+    await q(`UPDATE lead_alert_events SET paid_at = NULL WHERE id = ANY($1::text[])`, [gone.map((r) => r.id)]);
+    for (const m of await activeMutes()) if (gone.some((r) => samePerson(m, r))) await endMute(m);
+  }
+  report.paidMarked = mark.length;
+  report.paidCleared = gone.length;
+  if (paid.error) report.errors.push(`paid sweep: ${paid.error}`);
+}
+
+const activeMutes = () => q(`SELECT * FROM lead_alert_mutes WHERE muted_until > now() ORDER BY muted_until`);
+const samePerson = (a, b) => (!!clean(a.email) && clean(a.email).toLowerCase() === clean(b.email).toLowerCase())
+  || (!!clean(a.contact_id) && clean(a.contact_id) === clean(b.contact_id));
+
+// Their alerts come back as of now, so the hour restarts instead of showing days overdue.
+async function endMute(m) {
+  await q(`UPDATE lead_alert_events SET muted_until = now() WHERE muted_until > now() AND id = ANY($1::text[])`,
+    [await personAllIds({ id: m.event_id, email: m.email, contact_id: m.contact_id })]);
+  await q(`DELETE FROM lead_alert_mutes WHERE person_key = $1`, [m.person_key]);
+}
+
+/**
+ * Mute someone who has paid for a week, for everyone using the app: their
+ * alerts and follow-ups are hidden and nothing pings. Handled state, follow-ups
+ * and HubSpot tasks don't change.
+ */
+export async function mutePerson(eventId, user, now = Date.now()) {
+  await ensureSchema();
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
+  if (!ev) throw notFound();
+  const ids = await personAllIds(ev);
+  const paid = await q(`SELECT 1 FROM lead_alert_events WHERE id = ANY($1::text[]) AND paid_at IS NOT NULL LIMIT 1`, [ids]);
+  if (!paid.length) throw Object.assign(new Error("Only people who've paid the application fee or more can be muted."), { status: 409 });
+  const until = new Date(now + MUTE_DAYS * 86_400_000).toISOString();
+  await q(`INSERT INTO lead_alert_mutes (person_key, event_id, email, contact_id, name, muted_until, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (person_key) DO UPDATE SET event_id = $2, contact_id = coalesce($4, lead_alert_mutes.contact_id),
+             name = $5, muted_until = $6, created_at = now(), created_by = $7`,
+    [personKey(ev), ev.id, clean(ev.email).toLowerCase() || null, clean(ev.contact_id) || null, clean(ev.name) || null, until, user.name || user.email]);
+  await q(`UPDATE lead_alert_events SET muted_until = $2 WHERE id = ANY($1::text[])`, [ids, until]);
+  // They get a fresh "still waiting" reminder once the mute ends.
+  await q(`DELETE FROM lead_alert_reminders WHERE event_id IN (SELECT id FROM lead_alert_events WHERE id = ANY($1::text[]) AND handled_at IS NULL)`, [ids]);
+  return { ids, until };
+}
+
+/** Unmute early. */
+export async function unmutePerson(eventId) {
+  await ensureSchema();
+  const ev = (await q(`SELECT * FROM lead_alert_events WHERE id = $1`, [eventId]))[0];
+  if (!ev) throw notFound();
+  for (const m of await activeMutes()) if (samePerson(m, ev) || m.event_id === ev.id) await endMute(m);
+  return { ok: true };
 }
 
 // ── not a lead ──────────────────────────────────────────────────────────────
@@ -1601,9 +1822,9 @@ export async function feedFor(email, now = Date.now()) {
   await ensureSchema();
   const key = clean(email).toLowerCase();
   // Last 7 days, plus older alerts whose follow-ups are still running.
-  const [rows, seenRows, prefs, since] = await Promise.all([
+  const [rows, seenRows, prefs, since, mutes] = await Promise.all([
     q(`SELECT * FROM lead_alert_events e
-        WHERE e.occurred_at > now() - interval '${FEED_DAYS} days'
+        WHERE greatest(e.occurred_at, e.muted_until) > now() - interval '${FEED_DAYS} days'
            OR (e.closed_reason IS NULL AND EXISTS (
                 SELECT 1 FROM lead_alert_followups f WHERE f.event_id = e.id
                    AND (f.done_at IS NULL OR f.done_at > now() - interval '${FEED_DAYS} days')))
@@ -1611,28 +1832,38 @@ export async function feedFor(email, now = Date.now()) {
     q(`SELECT seen_at FROM lead_alert_seen WHERE email = $1`, [key]),
     prefsFor(key, now),
     followUpsSince(),
+    activeMutes(),
   ]);
   const fus = rows.length ? await q(
     `SELECT * FROM lead_alert_followups WHERE event_id = ANY($1::text[]) AND done_how IS DISTINCT FROM '${CANCELLED}'
       ORDER BY due_at`, [rows.map((r) => r.id)]) : [];
   const seenAt = seenRows[0]?.seen_at ? iso(seenRows[0].seen_at) : null;
-  const events = rows.map(toClient);
+  const everyone = rows.map(toClient);
   const rowById = new Map(rows.map((r) => [r.id, r]));
   const seenMs = seenAt ? Date.parse(seenAt) : -Infinity;
   const followUps = [];
-  for (const e of events) {
-    e.isNew = Date.parse(e.detectedAt) > seenMs;
+  // Muted people are left out of everything below except response times.
+  const mutedIds = new Set(rows.filter((r) => r.muted_until && Date.parse(iso(r.muted_until)) > now).map((r) => r.id));
+  const events = everyone.filter((e) => !mutedIds.has(e.id));
+  const paidPeople = new Set(rows.filter((r) => r.paid_at).map(personKey));
+  for (const e of everyone) {
+    e.paid = paidPeople.has(e.personKey);
+    // Still waiting when a mute ended: it starts again from there.
+    const muteEnd = Date.parse(iso(rowById.get(e.id).muted_until) || "");
+    const back = muteEnd <= now && !(e.handledAt && Date.parse(e.handledAt) <= muteEnd) ? muteEnd : -Infinity;
+    e._from = Math.max(Date.parse(e.occurredAt), back);
+    e.isNew = Math.max(Date.parse(e.detectedAt), e.handledAt ? -Infinity : back) > seenMs;
     // The hour starts when this person's hours do: something that came in at
     // 2am is due an hour after they start, not an hour after 2am.
     const occurred = Date.parse(e.occurredAt);
-    const start = nextAvailableAt(prefs.schedule, prefs.tz, occurred) ?? occurred;
+    const start = nextAvailableAt(prefs.schedule, prefs.tz, e._from) ?? e._from;
     e.clockStartAt = new Date(start).toISOString();
     e.dueAt = new Date(start + FOLLOW_UP_MIN * 60_000).toISOString();
     e.offHours = start > occurred + 60_000;
     // Follow-ups on this alert: the next one and how many steps so far.
     const mine = fus.filter((f) => f.event_id === e.id);
     const open = mine.filter((f) => !f.done_at);
-    for (const f of open) followUps.push(followUpToClient(f, rowById.get(e.id)));
+    if (!mutedIds.has(e.id)) for (const f of open) followUps.push({ ...followUpToClient(f, rowById.get(e.id)), paid: e.paid });
     e.nextFollowUp = open[0] ? { id: String(open[0].id), dueAt: iso(open[0].due_at), action: open[0].action } : null;
     e.followUpCount = mine.length;
     e._lastDone = Math.max(Date.parse(e.handledAt || 0) || 0, ...mine.filter((f) => f.done_at).map((f) => Date.parse(iso(f.done_at))));
@@ -1686,12 +1917,15 @@ export async function feedFor(email, now = Date.now()) {
     f.suggest = ev?.suggest || null;
   }
   // Stats count people, not alerts: folded duplicates don't count twice.
-  const recent = events.filter((e) => !e.mergedInto && !e.notLead && Date.parse(e.occurredAt) > now - FEED_DAYS * 86_400_000);
+  // Someone followed up and then muted still counts towards response time.
+  const recent = everyone.filter((e) => (!mutedIds.has(e.id) || e.handledAt) && !e.mergedInto && !e.notLead && e._from > now - FEED_DAYS * 86_400_000);
+  for (const e of everyone) delete e._from;
   const st = stats(recent, now);
   st.followUpsDue = followUps.filter((f) => Date.parse(f.dueAt) <= now).length;
   st.needsFollowUp = events.filter((e) => e.needsFollowUp).length;
   return {
-    events, followUps, seenAt, newCount: events.filter((e) => e.isNew).length, stats: st, prefs,
+    events, followUps, seenAt, newCount: events.filter((e) => e.isNew).length, stats: st, prefs, muteDays: MUTE_DAYS,
+    muted: mutes.map((m) => ({ eventId: m.event_id, name: m.name || m.email || "Unknown", until: iso(m.muted_until), by: m.created_by || "" })),
     playbook: { outcomes: OUTCOMES, actions: NEXT_ACTIONS, closeReasons: CLOSE_REASONS, notLeadReasons: NOT_LEAD_REASONS },
   };
 }
@@ -2001,7 +2235,7 @@ export function buildFollowUpPush(list, badge) {
 async function followUpPass(now, report) {
   const due = await q(
     `SELECT f.*, e.name, e.email FROM lead_alert_followups f JOIN lead_alert_events e ON e.id = f.event_id
-      WHERE f.done_at IS NULL AND f.notified_at IS NULL AND f.due_at <= $1 AND f.due_at > $2
+      WHERE f.done_at IS NULL AND f.notified_at IS NULL AND ${UNMUTED("e")} AND f.due_at <= $1 AND greatest(f.due_at, e.muted_until) > $2
       ORDER BY f.due_at`, [new Date(now).toISOString(), new Date(now - 3 * 86_400_000).toISOString()]);
   if (!due.length) return;
   const byOwner = new Map();
@@ -2097,8 +2331,8 @@ export async function testPush(email) {
 /** Times (epoch ms) of recent alerts, for the landing-page tile bubble. */
 export async function recentAlertTimes(limit = 100, days = 45) {
   await ensureSchema();
-  const rows = await q(`SELECT (extract(epoch FROM detected_at) * 1000)::bigint AS t FROM lead_alert_events
-                         WHERE detected_at > now() - interval '${Number(days)} days'
+  const rows = await q(`SELECT (extract(epoch FROM detected_at) * 1000)::bigint AS t FROM lead_alert_events e
+                         WHERE ${UNMUTED("e")} AND detected_at > now() - interval '${Number(days)} days'
                          ORDER BY detected_at DESC LIMIT ${Number(limit)}`);
   return rows.map((r) => Number(r.t)).filter(Number.isFinite);
 }

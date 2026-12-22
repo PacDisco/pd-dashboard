@@ -104,7 +104,13 @@
   .act[aria-disabled="true"] { opacity: .35; pointer-events: none; }
   .act.primary { background: var(--pd-green); color: #111; border-color: var(--pd-green); font-weight: 600; font-size: 12.5px; }
   .act.undo { background: transparent; color: var(--muted); }
-  .nl-row { display: flex; justify-content: flex-end; margin-top: 8px; }
+  .nl-row { display: flex; justify-content: flex-end; align-items: center; gap: 14px; margin-top: 8px; }
+  .mute { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 999px; padding: 7px 14px; font: inherit; font-size: 12.5px; cursor: pointer; margin-right: auto; }
+  .chip.paid { background: rgba(129,194,67,.18); color: var(--pd-green); }
+  .muted-row { display: flex; align-items: center; gap: 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-bottom: 8px; font-size: 14px; }
+  .muted-row span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .muted-row small { display: block; color: var(--muted); font-size: 12px; }
+  .muted-row .mute { margin: 0; }
   .chip.notlead { background: #3a3f45; color: #c9d0d6; }
 
   .empty { text-align: center; color: var(--muted); padding: 40px 16px; font-size: 14px; }
@@ -602,6 +608,10 @@
         list.innerHTML = rows.map((e) => card(e, now, follow)).join("");
       }
     }
+    if ((S.tab === "open" || S.tab === "followups") && (d.muted || []).length) {
+      list.innerHTML += `<div class="group-h">Muted · ${d.muted.length}</div>` + d.muted.map((m) =>
+        `<div class="muted-row"><span>${esc(m.name)}<small>Back ${esc(dayTime(m.until))}${m.by ? " · muted by " + esc(m.by) : ""}</small></span><button class="mute" data-unmute="${esc(m.eventId)}">Unmute</button></div>`).join("");
+    }
     renderSetup();
     renderDuty();
     autoLoadOverviews();
@@ -659,6 +669,7 @@
         <span class="chip ${esc(e.type)}">${esc(e.label)}</span>
         ${e.tier === "low" ? '<span class="chip low">Low priority</span>' : ""}
         ${e.notLead ? '<span class="chip notlead">Not a lead</span>' : ""}
+        ${e.paid && !e.notLead ? '<span class="chip paid">Paid</span>' : ""}
         ${isNew ? '<span class="newdot">NEW</span>' : ""}
         ${e.offHours && !e.handledAt ? '<span class="chip off">off-hours</span>' : ""}
         <span class="when" title="${esc(new Date(e.occurredAt).toLocaleString())}">${dayTime(e.occurredAt)} · ${ago(age)}</span>
@@ -677,8 +688,19 @@
         ${action(e.hubspotUrl || "", ICON.hub, "HubSpot", 'target="_blank" rel="noopener"')}
         ${main}
       </div>
-      ${e.notLead ? "" : `<div class="nl-row"><button class="linky" data-notlead="${esc(e.id)}">Not a lead? (instructor, staff…)</button></div>`}
+      ${e.notLead ? "" : `<div class="nl-row">${muteBtn(e.paid, e.id)}<button class="linky" data-notlead="${esc(e.id)}">Not a lead? (instructor, staff…)</button></div>`}
     </article>`;
+  }
+
+  // ── mute (people who've paid the app fee or more) ─────────────────────────
+  const muteBtn = (paid, id) => (paid ? `<button class="mute" data-mute="${esc(id)}">Mute for 1 week</button>` : "");
+  async function setMute(btn, id, undo) {
+    btn.disabled = true;
+    try {
+      const r = await api("/api/lead-alerts/mute", undo ? { id, undo: true } : { id });
+      toast(undo ? "Unmuted" : `Muted until ${dayTime(r.until)}. Unmute at the bottom of To do.`, 3500);
+      await refresh({ quiet: true });
+    } catch (e) { btn.disabled = false; toast(e.message); }
   }
 
   // ── not a lead ───────────────────────────────────────────────────────────
@@ -905,6 +927,7 @@
       <div class="row1">
         <span class="chip followup">Follow-up</span>
         <span class="chip ${esc(f.type)}">${esc(f.label || "Lead")}</span>
+        ${f.paid ? '<span class="chip paid">Paid</span>' : ""}
         <span class="when">came in ${esc(ago(now - Date.parse(f.occurredAt)))}</span>
       </div>
       <p class="name">${esc(f.name || f.email || "Unknown")}</p>
@@ -921,6 +944,7 @@
         ${hubspot}
         <button class="act primary" data-fudone="${esc(f.id)}">${ICON.check}<span>Done</span></button>
       </div>
+      ${f.paid ? `<div class="nl-row">${muteBtn(true, f.eventId)}</div>` : ""}
     </article>`;
   }
 
@@ -1193,6 +1217,10 @@
     if (setfu) openFollowUp("set", setfu.dataset.setfu);
     if (fudone) openFollowUp("done", fudone.dataset.fudone);
     if (undo) undoHandled(undo.dataset.undo);
+    const mu = ev.target.closest("[data-mute]");
+    const um = ev.target.closest("[data-unmute]");
+    if (mu) setMute(mu, mu.dataset.mute, false);
+    if (um) setMute(um, um.dataset.unmute, true);
     const nl = ev.target.closest("[data-notlead]");
     const rs = ev.target.closest("[data-restore]");
     if (nl) openNotLead(nl.dataset.notlead);

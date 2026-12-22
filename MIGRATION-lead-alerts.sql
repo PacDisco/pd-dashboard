@@ -140,3 +140,18 @@ CREATE TABLE IF NOT EXISTS lead_alert_not_leads (
   created_by     TEXT,
   created_email  TEXT
 );
+
+-- Paid (app fee or more) and muting. The app adds these itself too.
+ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+ALTER TABLE lead_alert_events ADD COLUMN IF NOT EXISTS muted_until TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS lead_alert_mutes (
+  person_key   TEXT PRIMARY KEY,
+  event_id     TEXT NOT NULL,
+  email        TEXT,
+  contact_id   TEXT,
+  name         TEXT,
+  muted_until  TIMESTAMPTZ NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_by   TEXT
+);

@@ -6,7 +6,7 @@
 //
 // Bump VERSION when the shell changes so phones pick up the new files.
 
-const VERSION = "lead-alerts-v6";
+const VERSION = "lead-alerts-v7";
 const SHELL = [
   "/lead-alerts/",
   "/lead-alerts/manifest.webmanifest",

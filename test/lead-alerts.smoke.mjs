@@ -44,7 +44,7 @@ const suggest = (type) => type === "app_submitted"
   : { track: "A", trackName: "New lead", day: 1, action: "Call + text", note: "", label: "Day 1 · Call + text" };
 function feed() {
   const seen = Date.parse(db.seenAt);
-  const events = db.events.map((e) => {
+  const events = db.events.filter((e) => !e.muted).map((e) => {
     const open = db.followUps.filter((f) => f.eventId === e.id && !f.doneAt);
     return { handledAt: null, handledBy: "", handledHow: "", closedReason: "", ...e, notes: db.notes[e.email] || [], isNew: Date.parse(e.detectedAt) > seen,
       nextFollowUp: open[0] ? { id: open[0].id, dueAt: open[0].dueAt, action: open[0].action } : null,
@@ -54,7 +54,8 @@ function feed() {
   const open = events.filter((e) => !e.handledAt);
   const followUps = db.followUps.filter((f) => !f.doneAt).sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))
     .map((f) => { const e = db.events.find((x) => x.id === f.eventId); return { ...f, name: e.name, email: e.email, phone: e.phone, type: e.type, label: e.label, detail: e.detail, hubspotUrl: e.hubspotUrl, occurredAt: e.occurredAt, suggest: suggest(e.type) }; });
-  return { events, followUps, seenAt: db.seenAt, newCount: events.filter((e) => e.isNew).length,
+  const muted = db.events.filter((e) => e.muted).map((e) => ({ eventId: e.id, name: e.name, until: new Date(Date.now() + 7 * 86400_000).toISOString(), by: "Megan" }));
+  return { events, followUps, muted, seenAt: db.seenAt, newCount: events.filter((e) => e.isNew).length,
     playbook: { outcomes: ["Texted", "Called, no answer", "Left voicemail", "Spoke to them", "They replied", "Emailed"],
       actions: ["Call", "Text", "Call + text", "Call parent", "Text parent", "Email"],
       closeReasons: ["Interview booked", "Applied", "Paid", "Not interested", "Unresponsive (day 14)", "Out of market", "Wrong number"] },
@@ -99,6 +100,11 @@ const server = http.createServer(async (req, res) => {
       if (!json.reason) return send(400, { error: "Choose why they're not a lead." });
       Object.assign(e, { handledAt: new Date().toISOString(), handledBy: "Advisor", handledHow: "Not a lead", closedReason: `Not a lead: ${json.reason}`, notLead: true });
       return send(200, { ok: true, ids: [e.id] });
+    }
+    if (url.pathname === "/api/lead-alerts/mute") {
+      const e = db.events.find((x) => x.id === json.id);
+      e.muted = !json.undo;
+      return send(200, json.undo ? { ok: true } : { ok: true, until: new Date(Date.now() + 7 * 86400_000).toISOString() });
     }
     if (url.pathname === "/api/lead-alerts/followup") {
       const e = db.events.find((x) => x.id === json.eventId);
@@ -188,6 +194,8 @@ async function phone({ ios = false, signedOut = false } = {}) {
   const ctx = await browser.newContext({ ...base, permissions: ["notifications", "clipboard-read", "clipboard-write"], defaultBrowserType: undefined, timezoneId: "America/Los_Angeles" });
   await ctx.route(/fonts\.(googleapis|gstatic)\.com/, (r) => r.abort());
   await ctx.route(/identity\.netlify\.com/, (r) => r.fulfill({ contentType: "text/javascript", body: IDENTITY_STUB }));
+  // The keep-alive signs out this stubbed user (no real session); it has its own tests.
+  await ctx.route(/session-keepalive\.js/, (r) => r.fulfill({ contentType: "text/javascript", body: "" }));
   await ctx.addInitScript(`window.__signedOut = ${signedOut}; window.__nav = []; window.__laNavigate = (u) => window.__nav.push(u); ${PUSH_STUB}`);
   const page = await ctx.newPage();
   page.on("pageerror", (e) => errors.push(e.message));
@@ -574,6 +582,26 @@ test("Not a lead: pick who they are, the card leaves To do, and Restore brings i
   await page.click('.tab[data-tab="open"]');
   await page.waitForSelector(`#ev-${CSS_ESC(id)} [data-done]`);
   assert.equal(db.calls.filter((c) => c.path === "/api/lead-alerts/not-lead").pop().body.undo, true);
+  await ctx.close();
+});
+
+test("Mute for 1 week: only on people who've paid; leaves To do, listed as muted, Unmute brings it back", async () => {
+  const e = db.events.find((x) => x.id === "hs:c");
+  Object.assign(e, { paid: true, handledAt: null, closedReason: "", notLead: false });
+  const { ctx, page } = await phone();
+  await page.goto(`${ORIGIN}/lead-alerts/`);
+  await page.waitForSelector("#ev-hs\\:c .chip.paid");
+  assert.equal(await page.$$eval("[data-mute]", (b) => b.length), 1);
+  if (SHOTS) await (await page.$("#ev-hs\\:c")).screenshot({ path: path.join(SHOTS, "lead-alerts-paid.png") });
+  await page.click('[data-mute="hs:c"]');
+  await page.waitForSelector('[data-unmute="hs:c"]');
+  assert.ok(!(await page.$("#ev-hs\\:c")));
+  assert.match(await page.textContent(".muted-row"), /Kai Moana.*Back .*muted by Megan/);
+  if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "lead-alerts-muted.png"), fullPage: true });
+  await page.click('[data-unmute="hs:c"]');
+  await page.waitForSelector("#ev-hs\\:c");
+  assert.deepEqual(db.calls.filter((c) => c.path === "/api/lead-alerts/mute").map((c) => c.body), [{ id: "hs:c" }, { id: "hs:c", undo: true }]);
+  e.paid = false;
   await ctx.close();
 });
 

@@ -30,7 +30,7 @@ import { verifiedUser, actorName } from "./_shared/identity.mjs";
 import {
   accessChecker, feedFor, markSeen, setHandled, saveSubscription, removeSubscription,
   subscriptionsFor, testPush, savePrefs, runScan, vapidPublicKey, FOLLOW_UP_MIN, REMIND_AFTER_MIN,
-  logContact, setFollowUp, completeFollowUp, noteFor, markNotLead, restoreLead,
+  logContact, setFollowUp, completeFollowUp, noteFor, markNotLead, restoreLead, mutePerson, unmutePerson,
 } from "./_shared/lead-alerts.mjs";
 import { buildReport, reportCsv, overviewFor, buildCoverage } from "./_shared/lead-alerts-insights.mjs";
 
@@ -122,6 +122,12 @@ export default async (req) => {
         const id = String(body.id || "");
         if (!id) return json({ error: "id required" }, 400);
         return json({ ok: true, ...(body.undo ? await restoreLead(id, who(user)) : await markNotLead(id, body.reason, who(user))) });
+      }
+
+      case "mute": {
+        const id = String(body.id || "");
+        if (!id) return json({ error: "id required" }, 400);
+        return json({ ok: true, ...(body.undo ? await unmutePerson(id) : await mutePerson(id, who(user))) });
       }
 
       case "note": {

@@ -56,7 +56,14 @@ const fetchImpl = async (url, init) => {
     const id = url.match(/contacts\/(\d+)\?/)[1];
     return ok({ id, properties: hub.profile[id] || {}, associations: hub.deals[id] ? { deals: { results: hub.deals[id].map((d) => ({ id: d.id })) } } : undefined });
   }
-  if (url.endsWith("/crm/v3/pipelines/deals")) return ok({ results: [{ label: "Spring Semester", stages: [{ id: "143476013", label: "Interview" }] }] });
+  if (url.endsWith("/crm/v3/pipelines/deals")) return ok({ results: [
+    { id: "74759274", label: "Spring Semester", stages: [{ id: "143476012", label: "Application Fee Received" }, { id: "143476013", label: "Interview" }, { id: "143476015", label: "Deposit Paid/Customer" }, { id: "143476017", label: "Closed Won" }, { id: "168377253", label: "Cancelled" }] },
+    { id: "999", label: "PD Applications", stages: [{ id: "1243051141", label: "Application Complete" }] },
+  ] });
+  if (url.endsWith("/crm/v4/associations/contacts/deals/batch/read")) {
+    if (hub.failDeals) return fail(500);
+    return ok({ results: body.inputs.filter((i) => hub.deals[i.id]).map((i) => ({ from: { id: i.id }, to: hub.deals[i.id].map((d) => ({ toObjectId: d.id })) })) });
+  }
   const am = url.match(/\/crm\/v4\/objects\/contacts\/(\d+)\/associations\/(\w+)/);
   if (am) {
     if (hub.blocked.has(am[2])) return fail(403);
@@ -972,6 +979,107 @@ test("quiz with a parent: two cards; the parent's is call-first and its follow-u
   assert.ok(!Object.values(hub.tasks).some((t) => t.contact === "931" && /Ann/.test(t.hs_task_body || "")));
   const after = await LA.feedFor("advisor@pd.org");
   assert.ok(!after.events.find((e) => e.id === studentCard.id).handledAt, "student still to contact");
+});
+
+test("paid people show as Paid and can be muted for a week; unpaid and past students can't; it comes back when the week ends", async () => {
+  const YEAR = String(new Date().getUTCFullYear() + 1);
+  const quizRow = (email, first, contact, answers = {}) => sql.query(
+    `INSERT INTO quiz_responses (email, first_name, last_name, hubspot_contact_id, answers, created_at) VALUES ($1, $2, 'Pay', $3, $4, now() - interval '1 minute')`, [email, first, contact, JSON.stringify(answers)]);
+  const deal = (id, pipeline, dealstage, travel_year) => [{ id, props: { pipeline, dealstage, travel_year, createdate: ago(60) } }];
+  const feed = () => LA.feedFor("advisor@pd.org");
+  const card = async (email) => (await feed()).events.find((e) => e.email.toLowerCase() === email && !e.mergedInto);
+  const badge = async () => (await LA.unseenCounts(["advisor@pd.org"])).get("advisor@pd.org");
+  const scan = async () => { const r = await LA.runScan({ log: quiet }); assert.deepEqual(r.errors, []); return r; };
+
+  await quizRow("fee@x.com", "Fay", "9001", { parentName: { first: "Pa", last: "Pay" }, parentEmail: "pa@x.com" });
+  await quizRow("unpaid@x.com", "Una", "9002");
+  await quizRow("wire@x.com", "Will", "9003");
+  await quizRow("alum@x.com", "Alma", "9005");
+  hub.deals["9002"] = deal("8002", "999", "1243051141", YEAR);
+  hub.deals["9005"] = deal("8005", "74759274", "143476017", "2024");
+  await scan();
+  await assert.rejects(LA.mutePerson((await card("wire@x.com")).id, megan), /paid the application fee/);
+
+  // Fay pays her fee in pd-apply; Will's deposit is only on his HubSpot deal.
+  await sql.query(`INSERT INTO applications (token_hash, email, first_name, last_name, term, travel_year, status, created_at, step1_at, paid_at)
+                   VALUES ('tpay', 'Fee@x.com', 'Fay', 'Pay', 'Spring', $1, 'paid', now(), now(), now())`, [YEAR]);
+  hub.deals["9003"] = deal("8003", "74759274", "143476015", YEAR);
+  await scan();
+  for (const [e, paid] of [["fee@x.com", true], ["pa@x.com", true], ["wire@x.com", true], ["unpaid@x.com", false], ["alum@x.com", false]]) {
+    assert.equal((await card(e)).paid, paid, e);
+  }
+
+  // Will has a follow-up; Megan mutes him. Fay too.
+  const will = await card("wire@x.com");
+  const { followUp } = await LA.logContact(will.id, { outcome: "Texted", next: { at: inDays(1), action: "Call" } }, megan);
+  assert.equal((await feed()).followUps.find((f) => f.id === followUp.id).paid, true);
+  await sql.query(`UPDATE lead_alert_seen SET seen_at = now() - interval '6 days'`);
+  await sql.query(`UPDATE lead_alert_prefs SET online_since = NULL`);   // an earlier test's clock ran ahead
+  const before = await badge();
+  const m = await LA.mutePerson(will.id, megan);
+  assert.ok(Math.abs(Date.parse(m.until) - Date.now() - 7 * 86_400_000) < 5000);
+  assert.equal(await badge(), before - 1);
+  await LA.mutePerson((await card("fee@x.com")).id, megan);
+  let f = await feed();
+  assert.ok(!f.events.some((e) => /wire@|fee@/i.test(e.email)) && !f.followUps.some((x) => x.id === followUp.id));
+  assert.ok(f.events.some((e) => e.email === "pa@x.com"), "the parent is muted separately");
+  assert.deepEqual(f.muted.map((x) => x.name).sort(), ["Fay Pay", "Will Pay"]);
+
+  // During the mute: new activity is kept but silent; the due follow-up doesn't ping.
+  pushes.length = 0;
+  await quizRow("wire@x.com", "Will", "9003");
+  await sql.query(`UPDATE lead_alert_followups SET due_at = now() - interval '5 days' WHERE id = $1`, [followUp.id]);
+  let r = await scan();
+  assert.equal(r.inserted, 0);
+  assert.equal(r.mutedSkipped, 1);
+  assert.ok(!pushes.some((p) => /Will/.test(`${p.title} ${p.body}`)));
+  assert.equal(await card("wire@x.com"), undefined);
+  assert.ok(!Object.values(hub.tasks).some((t) => t.contact === "9003" && t.hs_task_status === "COMPLETED"), "HubSpot task untouched");
+  assert.ok(!(await IA.buildCoverage({ days: 7 })).sources.some((s) => s.missed.some((x) => x.who === "wire@x.com")), "not a missed lead");
+
+  // HubSpot down: still paid, still muted.
+  hub.failDeals = true;
+  r = await LA.runScan({ log: quiet });
+  assert.ok(r.errors.some((e) => /^paid sweep/.test(e)));
+  assert.equal((await feed()).muted.length, 2);
+  hub.failDeals = false;
+
+  // The week ends (50 minutes ago): back, clock restarted, one reminder, and the follow-up pings.
+  await sql.query(`UPDATE lead_alert_events SET occurred_at = now() - interval '8 days', detected_at = now() - interval '8 days' WHERE lower(email) = 'wire@x.com'`);
+  await sql.query(`UPDATE lead_alert_events SET muted_until = now() - interval '50 minutes' WHERE lower(email) = 'wire@x.com'`);
+  await sql.query(`UPDATE lead_alert_mutes SET muted_until = now() - interval '50 minutes' WHERE email = 'wire@x.com'`);
+  f = await feed();
+  const back = f.events.find((e) => e.email === "wire@x.com" && !e.handledAt);
+  assert.ok(back, "back although it came in 8 days ago");
+  assert.ok(Date.parse(back.dueAt) > Date.now(), "its hour restarted when the mute ended");
+  assert.ok(back.isNew);
+  await scan();
+  assert.ok(pushes.some((p) => /Follow-up due: Will Pay/.test(p.title)));
+  assert.ok(pushes.some((p) => /Will Pay/.test(`${p.title} ${p.body}`) && /waiting/i.test(p.title)), "reminder after the mute");
+  const again = pushes.length;
+  await scan();
+  assert.equal(pushes.length, again, "once only");
+
+  // Unmute by hand; and a withdrawn application ends the mute and the Paid mark.
+  await LA.mutePerson(back.id, megan);
+  assert.equal(await card("wire@x.com"), undefined);
+  await LA.unmutePerson(back.id);
+  assert.ok(await card("wire@x.com"));
+  await sql.query(`UPDATE applications SET status = 'withdrawn' WHERE token_hash = 'tpay'`);
+  await scan();
+  assert.equal((await card("fee@x.com")).paid, false);
+  assert.equal((await feed()).muted.length, 0);
+});
+
+test("a payment stops counting once the trip's season is over", () => {
+  const at = (d) => Date.parse(`${d}T00:00:00Z`);
+  assert.equal(LA.tripOver({ year: "2027", season: "Spring" }, at("2027-06-30")), false);
+  assert.equal(LA.tripOver({ year: "2027", season: "Spring" }, at("2027-07-01")), true);
+  assert.equal(LA.tripOver({ year: "2026", season: "fall" }, at("2026-12-23")), false);
+  assert.equal(LA.tripOver({ year: "2026", season: "fall" }, at("2027-01-01")), true);
+  assert.equal(LA.tripOver({ year: "spring 2026", season: "spring" }, at("2026-12-23")), true);
+  assert.equal(LA.tripOver({ year: "", since: "2026-11-01" }, at("2026-12-23")), false);
+  assert.equal(LA.tripOver({ year: "", since: "2025-11-01" }, at("2026-12-23")), true);
 });
 
 let failed = 0;

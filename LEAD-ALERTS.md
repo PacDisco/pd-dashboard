@@ -111,6 +111,38 @@ Instructors, staff, suppliers and the like aren't leads, so they shouldn't take 
 - **Restore:** use the link from the Done tab. Restoring also overrides HubSpot's Instructor flag for that person, which helps with an instructor who is also a parent.
 - Nothing is written to HubSpot. Stored in `lead_alert_not_leads`.
 
+## Paid, and muting for a week
+
+People who've paid the application fee or more still show, with a green **Paid**
+chip and a **Mute for 1 week** button on their cards and follow-ups.
+
+**Who counts as paid** (checked every 2 minutes), by either:
+
+- **pd-apply:** `applications.paid_at` is set, or the deposit is paid or
+  processing, and the application isn't withdrawn.
+- **HubSpot:** they're on a deal in one of the five season pipelines, at any stage
+  except Closed Lost or Cancelled (the first stage is "Application Fee
+  Received"). This covers wires and anything paid outside pd-apply, and parents
+  associated with the deal.
+
+A quiz parent counts as paid when their student has. A payment stops counting
+once the trip's season is over (Spring: end of June, Summer: end of September,
+Fall: end of December of the travel year; no travel year: 12 months).
+
+**Muting**
+
+- Hides all their cards and follow-ups, for everyone using the app, for 7 days.
+  No pushes, reminders or red-bubble counts, **including for new replies, texts
+  and missed calls**. A student and their parent are muted separately.
+- Muted people are listed at the bottom of To do and Follow-ups, with **Unmute**.
+- When it ends, anything still open is back in To do, with new activity from that
+  week, and its hour starts again. One "still waiting" reminder goes out 45
+  minutes later, and follow-ups that came due during the mute ping then.
+- Follow-ups and HubSpot tasks aren't changed.
+- If the deal is cancelled or the application withdrawn, the mute ends early.
+- `POST /api/lead-alerts/mute { id, undo }`. Stored in `lead_alert_mutes`, copied
+  to `muted_until` on their `lead_alert_events`.
+
 ## Coverage check
 
 In the report, **Coverage · last 7 days** lists every action a lead took and
@@ -326,7 +358,7 @@ Use **Send a test notification** at the bottom of the app to confirm.
   (netlify.toml) and from `_redirects` Role= rules (build-manifest
   `PUBLIC_SHELL_SLUGS`) so the installed app always loads; it signs in with
   Netlify Identity and sends a Bearer token.
-- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|followup|followup-done|note|report|coverage|overview|subscribe|unsubscribe|prefs|test|scan]`;
+- `netlify/functions/lead-alerts.mjs` — `/api/lead-alerts[/seen|handled|followup|followup-done|mute|note|report|coverage|overview|subscribe|unsubscribe|prefs|test|scan]`;
   every call verifies the Identity token and Lead Alerts access.
 - `netlify/functions/lead-alerts-scan.mjs` — scheduled `*/2 * * * *`.
 - `netlify/functions/_shared/lead-alerts.mjs` — sources, de-dupe, push, hours/digest, follow-ups (playbook
