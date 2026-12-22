@@ -421,6 +421,28 @@ await t('UE: a payment in NZD is credited as NZD, not converted', async () => {
   assert.match(p.payment_1, /^1750, pi_UENZD00001, \d{4}-\d{2}-\d{2}, NZD 1750\.00$/);
   assert.equal(p.total_amount_paid, '1750'); assert.equal(p.dealstage, 's-dep');
 });
+await t('UE: a deal HubSpot stamped USD takes a payment in the trip\'s currency, and only that', async () => {
+  await sql.query(`CREATE TABLE IF NOT EXISTS ue_apply_trips (slug TEXT PRIMARY KEY, program_id TEXT NOT NULL, currency TEXT)`);
+  await sql.query(`DELETE FROM ue_apply_trips`);
+  await sql.query(`INSERT INTO ue_apply_trips (slug, program_id, currency) VALUES ('stpats-stem', '901', 'AUD')`);
+  const trips = { 800000011: { programId: '901', currency: null }, 800000012: { programId: '902', currency: null }, 800000013: { programId: '901', currency: null }, 800000014: null };
+  ueHub.ueTripForDeal = async (id) => trips[id];
+  const charge = (deal, cur) => { ueDeals.set(deal, { id: deal, properties: { dealname: `Kid ${deal}`, amount: '7800', deal_currency_code: 'USD', pipeline: UE_PIPELINE, dealstage: 's-app' } });
+    ueCharges.push({ id: `ch_${deal}`, status: 'succeeded', paid: true, amount: 180250, currency: cur, created: sec, payment_intent: { id: `pi_CUR${deal}`, metadata: { hubspot_deal_id: deal, base_amount: '1750' } } }); };
+  charge('800000011', 'aud'); charge('800000012', 'nzd'); charge('800000013', 'nzd'); charge('800000014', 'aud');
+  await run.runSync({ budgetMs: 10_000, pdfLimit: 0 });
+  const p = (id) => ueDeals.get(id).properties;
+  assert.match(p('800000011').payment_1, /^1750, pi_CUR800000011, .*, AUD 1750\.00$/); assert.equal(p('800000011').dealstage, 's-dep');
+  assert.match(p('800000012').payment_1, /NZD 1750\.00$/, 'no currency set anywhere: NZD, as at checkout');
+  assert.equal(p('800000013').payment_1, undefined); assert.equal(p('800000014').payment_1, undefined);
+  const rows = Object.fromEntries((await sql.query(`SELECT external_id, status, reason FROM deal_payments WHERE external_id LIKE 'pi_CUR%'`)).map((r) => [r.external_id.slice(6), r]));
+  assert.match(rows['800000011'].reason, /change it to AUD/);
+  assert.equal(rows['800000013'].status, 'review'); assert.match(rows['800000013'].reason, /priced in AUD/);
+  assert.equal(rows['800000014'].status, 'review');
+  // Leave the queue as the API tests below expect it.
+  await sql.query(`DELETE FROM deal_payments WHERE external_id IN ('pi_CUR800000013', 'pi_CUR800000014')`);
+  ueCharges.splice(-2); for (const d of ['800000013', '800000014']) ueDeals.delete(d);
+});
 await t('UE: paying the rest closes the deal won', async () => {
   ueCharges.push({ id: 'ch_ue5', status: 'succeeded', paid: true, amount: 175000, currency: 'usd', created: sec, payment_intent: { id: 'pi_UERUBY0002', metadata: { hubspot_deal_id: '800000001', base_amount: '1750' } } });
   await run.runSync({ budgetMs: 10_000, pdfLimit: 0 });

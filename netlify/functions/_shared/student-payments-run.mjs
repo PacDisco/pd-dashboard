@@ -214,8 +214,16 @@ export async function writeToDeal(row, dealId, method, actor = null) {
   if (!asReceived && deal.currency && deal.currency !== "USD") {
     return setStatus(row.id, "review", { reason: `Deal is in ${deal.currency}, not USD — log it by hand`, candidates: [candidateSummary(deal)] });
   }
+  let currencyNote = null;
   if (asReceived && deal.currency && row.currency && deal.currency !== row.currency) {
-    return setStatus(row.id, "review", { reason: `Paid in ${row.currency} but the deal is in ${deal.currency} — log it by hand`, candidates: [candidateSummary(deal)] });
+    // HubSpot stamps its company currency (USD) on any deal given an amount
+    // without one, so the deal's currency can be wrong. The trip decides.
+    const trip = await tripCurrencies(deal.id);
+    if (!trip.includes(row.currency)) {
+      const why = trip.length ? `the trip is priced in ${trip.join(" / ")}` : `the deal is in ${deal.currency} and isn't linked to a trip`;
+      return setStatus(row.id, "review", { reason: `Paid in ${row.currency} but ${why} — check it, then log it by hand`, candidates: [candidateSummary(deal)] });
+    }
+    currencyNote = `Logged in ${row.currency}, the trip's currency. HubSpot has this deal as ${deal.currency} — change it to ${row.currency} there`;
   }
   const amountUsd = await ensureUsd(row);
   // asReceived (UE): the amount as paid, in its own currency — the number the
@@ -252,7 +260,7 @@ export async function writeToDeal(row, dealId, method, actor = null) {
     done = await setStatus(row.id, "already_logged", { ...base, slot: plan.slot, reason: plan.why === "reference" ? "Already on the deal (same reference)" : "Already on the deal (same amount within 3 days)" });
   } else {
     await h.updateDeal(deal.id, { [plan.prop]: plan.line, total_amount_paid: String(plan.total) });
-    done = await setStatus(row.id, "logged", { ...base, slot: plan.slot, reason: null });
+    done = await setStatus(row.id, "logged", { ...base, slot: plan.slot, reason: currencyNote });
   }
   if (b?.stages) {
     try {
@@ -267,6 +275,25 @@ export async function writeToDeal(row, dealId, method, actor = null) {
     }
   }
   return done;
+}
+
+/**
+ * The currency (or currencies) an Unearthed deal's trip is charged in, worked
+ * out the way ue-apply does: set on the application link, else the trip record,
+ * else the global record, else NZD. [] when the deal isn't linked to a trip.
+ */
+async function tripCurrencies(dealId) {
+  const trip = await deps().hub.ueTripForDeal(dealId);
+  if (!trip) return [];
+  let links = [];
+  try {
+    links = await q(`SELECT currency FROM ue_apply_trips WHERE program_id = $1`, [trip.programId]);
+  } catch (e) {
+    if (!/ue_apply_trips/.test(e.message || "")) throw e; // migration not run: use the trip record
+  }
+  const fallback = trip.currency || "NZD";
+  const all = links.length ? links.map((l) => String(l.currency || "").trim().toUpperCase() || fallback) : [fallback];
+  return [...new Set(all)];
 }
 
 /** The stage this deal should move to now that `paid` has been received, or null. */

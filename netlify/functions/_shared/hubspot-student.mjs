@@ -237,6 +237,17 @@ export async function ueDepositsForDeals(dealIds) {
   return res;
 }
 
+/** The trip record a UE deal is on, and its currency (else the global record's). null = no trip linked. */
+export async function ueTripForDeal(dealId) {
+  const data = await hs(`/crm/v4/associations/deals/${UE_PORTAL_OBJECT}/batch/read`, {
+    method: "POST", body: { inputs: [{ id: String(dealId) }] },
+  });
+  const programId = data?.results?.[0]?.to?.[0]?.toObjectId;
+  if (!programId) return null;
+  const read = async (id) => String((await hs(`/crm/v3/objects/${UE_PORTAL_OBJECT}/${id}?properties=program_currency`))?.properties?.program_currency || "").trim().toUpperCase();
+  return { programId: String(programId), currency: (await read(programId)) || (await read(UE_GLOBAL_PORTAL_ID)) || null };
+}
+
 // ── files + notes (application PDFs) ───────────────────────────────────────
 
 export async function uploadFile(bytes, fileName, folderPath = "/Student Applications") {
