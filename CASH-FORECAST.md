@@ -40,6 +40,7 @@ cash-forecast/
   app.js          client; imports engine.mjs directly
   engine.mjs      the forecast — pure functions, no I/O, no clock
   model.mjs       types and defaults
+  loans.mjs       the Unearthed loan and its ticked repayments (pure)
   timing.mjs      when each season's money moves (pure)
   report.mjs      one fiscal year cut out of the forecast, for the PDF (pure)
   report-pdf.js   draws that year as a PDF in the browser
@@ -144,6 +145,20 @@ A season that costs more than planned looks the same as one paid early.
 `GET /api/cash-timing` reads HubSpot (needs `HUBSPOT_TOKEN`) and caches the totals
 for 30 minutes. It returns season totals only, never names. Tests:
 `node test/cash-timing.test.mjs`.
+
+## Loan from Unearthed
+
+The panel under the cash flow table. The balance is Xero's account 705, "Loan -
+Unearthed", read with the hourly sync (`XERO_UNEARTHED_LOAN_CODE` changes the
+code). 705 is an asset account, so Pacific Discovery owing money shows in Xero as
+a negative balance.
+
+Xero has no future repayment dates. The month and amount are set on the page, and
+a repayment is in the cash flow only while it is ticked. The rest shows as
+outstanding. Once a repayment is made and its month is locked, Xero's bank
+figures cover it and the balance falls by itself. Past repayments are read as the
+fall in the balance from one month end to the next, so borrowing and repaying in
+the same month show as the difference. Tests: `node test/cash-loan.test.mjs`.
 
 ## Treasury
 

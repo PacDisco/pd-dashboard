@@ -111,6 +111,7 @@ export function fiscalYearReport(forecast, startYear, { forecastOnly = null, pro
     ["Overheads", (m) => -m.overheads, "", "flow", false],
     ["Capital", (m) => -m.capital, "", "flow", false],
     ["Tax", (m) => -m.tax, "", "flow", false],
+    ...(forecast.months.some((m) => m.loanRepaid) ? [["Unearthed loan repaid", (m) => -m.loanRepaid, "", "flow", false]] : []),
     ["Cash out", (m) => -m.cashOut, "strong", "flow", true],
     ["Net movement", (m) => m.net, "strong", "flow", true],
     ["section", "Treasury"],

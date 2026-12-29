@@ -37,6 +37,7 @@ import {
   bankAccountIndex, fetchMonthTransactions, isTxRecordCurrent, TX_PARSER_VERSION,
 } from "./cash-bank-tx.mjs";
 import { loadAssumptions } from "./cash-store.mjs";
+import { refreshLoan } from "./cash-loan.mjs";
 
 /**
  * A refresh does not fit in one HTTP request, and pretending it does is how the
@@ -377,6 +378,8 @@ export async function refreshAll(token, tenantId, fy, { force = false, budget = 
    * gracefully: they drive reconciliation detail and tracking coverage, so a
    * partial pull is genuinely useful and the next run continues where this one
    * stopped. Nothing else has that property. */
+  // Three small calls, first, so the loan never waits behind the history.
+  const loan = budget.expired() ? { owed: null, error: null, skipped: true } : await refreshLoan(token, tenantId, { force });
   const months = await refreshMonths(token, tenantId, fy, { force, budget });
   const opex = await refreshOpex(token, tenantId, fy, { force, budget });
   // Skipped rather than half-run when the budget has gone: a partial budget
@@ -390,7 +393,7 @@ export async function refreshAll(token, tenantId, fy, { force = false, budget = 
     (budgetResult.skipped ? 1 : 0);
 
   return {
-    months, transactions, opex, budget: budgetResult,
+    months, transactions, opex, loan, budget: budgetResult,
     remaining, done: remaining === 0, pullsThisPass: budget.spent,
   };
 }

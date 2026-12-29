@@ -20,6 +20,7 @@
  *
  * Conflating those two is what makes the current workbook hard to trust.
  */
+import { planRepayments } from "./loans.mjs";
 import { monthLeft, seasonCurve, spreadRemaining, supplierSchedule } from "./timing.mjs";
 /* ------------------------------------------------------------------ *
  * Fiscal calendar helpers. Fiscal year runs April → March.
@@ -350,6 +351,8 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             overheads: 0,
             capital: 0,
             tax: 0,
+            // Ticked repayments of the Unearthed loan, NZD.
+            loanRepaid: 0,
             cashOut: 0,
             net: 0,
             fxOpening: 0, fxIn: 0, fxOut: 0, fxConverted: 0, fxClosing: 0,
@@ -759,6 +762,11 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             ? (assumptions.monthlyOverheadsForwardSources?.[source] ?? "typed")
             : null;
     }
+    const loan = assumptions.loan && Number.isFinite(assumptions.loanData?.owed)
+        ? planRepayments(assumptions.loan, assumptions.loanData, {
+            closedThrough: assumptions.actualsThroughMonth || null, thisMonth: nowKey })
+        : null;
+    if (loan) for (const m of months) m.loanRepaid = loan.byMonth[m.key] ?? 0;
     /* ---- roll forward: two accounts, converting only when NZD runs short ---- */
     const baseCur = assumptions.baseCurrency;
     const fxCur = assumptions.settlementCurrency;
@@ -777,7 +785,7 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
 
     for (const row of months) {
         row.cashIn = row.depositsIn + row.balancesIn + row.revenueIn;
-        row.cashOut = row.programCostsOut + row.overheads + row.capital + row.tax;
+        row.cashOut = row.programCostsOut + row.overheads + row.capital + row.tax + row.loanRepaid;
         row.net = row.cashIn - row.cashOut;
         // All outflows are settled in base. Program costs already converted above.
         row.baseOut = row.cashOut;
@@ -1170,6 +1178,8 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
         // Per season: planned, paid, expected by now, still to come. Null on a
         // model without season timing.
         timing: timingStatus,
+        // The Unearthed loan. Null when Xero has not given a balance.
+        loan,
         totals: {
             // Fiscal year only. The horizon is longer now, and a year total
             // that quietly included six months of the next one would be wrong

@@ -14,6 +14,7 @@
 
 import { buildForecast } from "./engine.mjs";
 import { fiscalYearsIn, fiscalYearReport } from "./report.mjs";
+import { loanSettings } from "./loans.mjs";
 import { SEASON_LIST, START_MONTH, monthIndex, seasonCurve } from "./timing.mjs";
 
 const state = {
@@ -51,6 +52,8 @@ const state = {
   // Last year's payment shapes and what has been paid so far. The student half
   // is refreshed after the first render. See loadStudents.
   timingData: null,
+  // The Unearthed loan as Xero has it: { owed, asOf, history, error }.
+  loanData: null,
   studentsLoaded: false,
   studentsError: null,
   // Percentage applied to BUDGETED overhead months only, to compare the
@@ -90,6 +93,7 @@ async function boot() {
     const data = await api("/cash-forecast");
     state.assumptions = data.assumptions;
     state.timingData = data.timingData ?? null;
+    state.loanData = data.loanData ?? null;
     state.actuals = data.actuals;
     state.fx = data.fx ?? null;
     state.actualMonthsAvailable = data.actualMonthsAvailable ?? [];
@@ -250,6 +254,8 @@ function effectiveAssumptions(ohPct = state.ohAdjPct, incomeAdj = state.incomeAd
     fxRates: { ...a.fxRates, [cur]: resolvedRate() },
     // Not saved: worked out from HubSpot and Xero on every load.
     timingData: state.timingData,
+    loan: loanSettings(a),
+    loanData: state.loanData,
     // Not saved: the stress-test settings on the Cash flow tab.
     incomeAdjBySeason: incomeAdj && Object.keys(incomeAdj).length ? incomeAdj : null,
   };
@@ -573,6 +579,7 @@ function forecastView(f) {
     ["Overheads", (m) => -m.overheads, "", false],
     ["Capital", (m) => -m.capital, "", false],
     ["Tax", (m) => -m.tax, "", false],
+    ...(f.months.some((m) => m.loanRepaid) ? [["Unearthed loan repaid", (m) => -m.loanRepaid, "", false]] : []),
     ["Cash out", (m) => -m.cashOut, "strong", true],
     ["Net movement", (m) => m.net, "strong", true],
   ];
@@ -620,6 +627,7 @@ function forecastView(f) {
         </tbody>
       </table>
     </div>
+    ${loanPanel(f)}
     ${beyondNote(f)}
     ${f.totals.actualMonths ? `<p class="foot"><b>Closed months</b> (tinted) show Xero figures for the totals — cash in, cash out, and the balances. The category split below them is <span class="stillfc-key">still forecast</span>, because a bank summary gives a month's totals and not how the spend divided. Rows marked <i>n/a</i> cannot be derived at all: a conversion and a customer payment both look like money arriving.</p>` : ""}
     <p class="foot">Funds are collected in USD and converted only when the NZD account would fall below the buffer. <b>NZD account</b> is the row that says whether you can pay a supplier; <b>Total position</b> values unconverted USD at the planning rate and is a mark-to-market figure, not spendable cash.</p>
@@ -691,6 +699,58 @@ function varianceRow(f) {
           Math.abs(d) < 0.5 ? "—" : sign + money(d)}</td>`;
       }).join("")}
     </tr>`;
+}
+
+const monthName = (key) => new Date(`${key}-01T00:00:00Z`)
+  .toLocaleDateString("en-NZ", { month: "short", year: "numeric", timeZone: "UTC" });
+
+/**
+ * The Unearthed loan. The balance is Xero's. A repayment is in the cash flow
+ * only while it is ticked; until then the money shows here as outstanding.
+ */
+function loanPanel(f) {
+  const d = state.loanData;
+  const head = (body, stamp = "") => `<section class="closebox" id="loan"><h2>Loan from Unearthed <span class="stamp">${stamp}</span></h2>${body}</section>`;
+  const failed = d?.error ? `<p class="foot"><b>Xero could not be read:</b> ${escapeHtml(d.error)}.${d.asOf ? " Showing the last balance it gave." : ""}</p>` : "";
+  if (!Number.isFinite(d?.owed)) {
+    return head(failed || `<p class="foot">No balance from Xero yet. It is read every hour, or now with Overheads → Diagnostics → Refresh Xero data now.</p>`);
+  }
+  const stamp = `NZD · ${escapeHtml(d.name)} (${escapeHtml(d.code)}) · ${new Date(d.asOf).toLocaleDateString("en-NZ", { day: "numeric", month: "short", year: "numeric" })}`;
+  if (d.owed < 0) {
+    return head(`${failed}<p>Xero shows Unearthed owing Pacific Discovery <b>${money(-d.owed)}</b>, so there is nothing to repay.</p>`, stamp);
+  }
+  const plan = f.loan;
+  if (!plan) return "";
+  const ro = !state.canEdit;
+  const open = f.months.filter((m) => !m.isActual).map((m) => m.key);
+  const say = {
+    unticked: () => "Outstanding", "no-month": () => "Pick a month",
+    ok: (r) => `${money(r.counted)} in the cash flow`, capped: (r) => `${money(r.counted)} in the cash flow, which is all that is left`,
+    locked: () => "Month is locked. Pick a later one", "nothing-left": () => "Nothing left to repay",
+    passed: (r) => r.counted ? `${money(r.counted)} was repaid. Pick a later month for the rest` : "Not repaid. Pick a later month",
+  };
+  const paid = Object.entries(plan.repaid).sort().reverse();
+  return head(`${failed}
+    <table class="cftable" style="max-width:420px"><tbody>
+      <tr><th class="lab">Owed in Xero</th><td>${money(plan.owed)}</td></tr>
+      <tr><th class="lab">Repayments in the cash flow</th><td>${money(plan.included)}</td></tr>
+      <tr class="strong"><th class="lab">Outstanding, not in the cash flow</th><td>${money(plan.outstanding)}</td></tr>
+    </tbody></table>
+    <div class="scroll" style="max-width:900px;margin-top:12px"><table class="cftable">
+      <thead><tr><th class="lab">In cash flow</th><th>Month</th><th>Amount</th><th>Status</th><th></th></tr></thead>
+      <tbody>${plan.rows.map((r, i) => `<tr>
+        <th class="lab"><input type="checkbox" data-loan="include" data-i="${i}" aria-label="Include repayment ${i + 1} in the cash flow" ${r.include ? "checked" : ""} ${ro ? "disabled" : ""}></th>
+        <td><select data-loan="month" data-i="${i}" aria-label="Month of repayment ${i + 1}" ${ro ? "disabled" : ""}>
+          <option value="">Pick a month</option>
+          ${[...new Set([...(r.month ? [r.month] : []), ...open])].sort().map((k) => `<option value="${k}" ${k === r.month ? "selected" : ""}>${monthName(k)}</option>`).join("")}
+        </select></td>
+        <td><input type="number" min="0" step="1000" style="width:120px" placeholder="Whole balance" data-loan="amount" data-i="${i}" aria-label="Amount of repayment ${i + 1}" value="${r.amount ?? ""}" ${ro ? "disabled" : ""}></td>
+        <td>${say[r.status](r)}</td>
+        <td>${ro || plan.rows.length < 2 ? "" : `<button class="btn-diag" data-loandel="${i}" aria-label="Remove repayment ${i + 1}">Remove</button>`}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>
+    ${ro ? "" : `<p style="margin-top:10px"><button class="btn-diag" id="loanadd">Add a repayment</button></p>`}
+    <p class="foot">${paid.length ? `Repaid so far, from Xero: ${paid.map(([k, v]) => `${monthName(k)} ${money(v)}`).join(", ")}. ` : "Xero shows no repayments in the last twelve months. "}Xero has no future repayment dates, so the month is set here. Leave the amount blank to repay whatever is left.</p>`, stamp);
 }
 
 function actualsPanel() {
@@ -2476,6 +2536,26 @@ function wire() {
       ];
       touch();
     }));
+
+  // The first change turns the default row into a saved one.
+  const editLoan = (change) => {
+    const loan = structuredClone(loanSettings(state.assumptions));
+    change(loan.repayments);
+    state.assumptions.loan = loan;
+    touch();
+  };
+  document.querySelectorAll("[data-loan]").forEach((input) =>
+    input.addEventListener("change", (e) => editLoan((rows) => {
+      const row = rows[Number(e.target.dataset.i)];
+      const field = e.target.dataset.loan;
+      if (field === "include") row.include = e.target.checked;
+      else if (field === "month") row.month = e.target.value || null;
+      else row.amount = e.target.value === "" ? null : Math.max(0, Number(e.target.value) || 0);
+    })));
+  document.querySelectorAll("[data-loandel]").forEach((b) =>
+    b.addEventListener("click", () => editLoan((rows) => rows.splice(Number(b.dataset.loandel), 1))));
+  el("loanadd")?.addEventListener("click", () => editLoan((rows) =>
+    rows.push({ id: `r${Date.now()}`, month: null, amount: null, include: false })));
 
   el("tadjust")?.addEventListener("change", (e) => {
     state.assumptions.timing.adjustSuppliers = e.target.checked; touch();

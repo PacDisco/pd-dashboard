@@ -26,6 +26,7 @@ import { isOpexRecordCurrent, OPEX_PARSER_VERSION } from "./_shared/cash-opex.mj
 import { loadRateSummary, planningRate } from "./_shared/cash-fx.mjs";
 import { fiscalMonthKeys } from "./_shared/cash-xero.mjs";
 import { loadTimingData } from "./_shared/cash-timing-data.mjs";
+import { loadLoan } from "./_shared/cash-loan.mjs";
 import { buildForecast } from "../../cash-forecast/engine.mjs";
 
 export default async (req) => {
@@ -121,9 +122,14 @@ export default async (req) => {
   // the engine uses the starting curves and the page says so.
   const timingData = await loadTimingData();
 
+  // The Unearthed loan balance. Null until the first sync has read it.
+  const loanTenant = (await getStore({ name: "cash-xero" }).get("latest", { type: "json" }).catch(() => null))?.orgs?.[0]?.tenantId;
+  const loanData = loanTenant ? await loadLoan(loanTenant) : null;
+
   const effective = {
     ...assumptions,
     timingData,
+    loanData,
     openingBalances: openings.balances,
     // Passed through purely so a warning about the opening balance can say
     // WHICH opening it used and where that came from. The engine never computes
@@ -162,6 +168,7 @@ export default async (req) => {
     fiscalYearStartYear: fy,
     assumptions,
     timingData,
+    loanData,
     forecast,
     forecastOnly,
     actualMonthsAvailable: closable,

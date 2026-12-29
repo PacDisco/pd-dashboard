@@ -45,7 +45,7 @@ export async function loadAssumptions(fiscalYearStartYear) {
 
 export async function saveAssumptions(assumptions, editedBy) {
   // Figures the page works out are never part of the model.
-  const { timingData, collectedToDate, ...model } = withTimingDefaults(assumptions);
+  const { timingData, collectedToDate, loanData, ...model } = withTimingDefaults(assumptions);
   const next = {
     ...model,
     updatedAt: new Date().toISOString(),
@@ -401,6 +401,19 @@ export function validateAssumptions(input) {
     }
     if (curve.reduce((s, p) => s + Number(p.share), 0) <= 0) {
       return { ok: false, error: `${which}: shares cannot all be zero` };
+    }
+  }
+
+  if (input.loan != null) {
+    const list = input.loan.repayments;
+    if (!Array.isArray(list) || list.length > 60) return { ok: false, error: "loan.repayments must be a list" };
+    for (const r of list) {
+      if (typeof r?.include !== "boolean" || (r.month !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month ?? ""))) {
+        return { ok: false, error: "every loan repayment needs a tick and a month" };
+      }
+      if (r.amount !== null && (!Number.isFinite(r.amount) || r.amount < 0)) {
+        return { ok: false, error: "a loan repayment must be a number of at least 0, or blank for the whole balance" };
+      }
     }
   }
 
