@@ -375,7 +375,7 @@ export async function buildCashFlowPdf(report, meta) {
    * move together, so neither is orphaned. */
   const basis = [
     `Fiscal year ${fy.range}. Figures are NZD unless marked USD.`,
-    `Cash is modelled from each program's deposits and balances on the booking curve; revenue is recognised separately, in the months up to and including departure. The gap between the two is deferred revenue.`,
+    `Payments follow each season's pattern from the year before, less what has already been paid; revenue is recognised separately, in the months up to and including departure. The gap between the two is deferred revenue.`,
     `Funds are collected in USD and converted only when the NZD account would fall below its minimum buffer. Planning rate ${meta.planningRate?.toFixed(4) ?? "—"} USD to NZD (${meta.planningRateLabel || "pinned"}). Total position values unconverted USD at that rate and is not spendable cash.`,
     report.summary.actualMonths
       ? `Closed months (${report.summary.actualMonths}, through ${report.summary.actualsThrough}) are locked to Xero actuals, and every month after them re-bases onto the real closing balance.`

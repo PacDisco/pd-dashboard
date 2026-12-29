@@ -75,10 +75,14 @@ import { monthRange } from "./cash-xero.mjs";
  *      total with no lines under it is a number you have to take on trust, and
  *      "why is cost of sales up" had no answer on the page.
  *
+ *   8  programCostCash: what was PAID for programs in the month, from the same
+ *      report on a cash basis. The season cost curves and the early/late
+ *      adjustment are both built on it.
+ *
  *      Stamped here, in the commit that changes the shape — see version 4 for
  *      what happens when it is stamped in the commit that notices instead.
  */
-export const OPEX_PARSER_VERSION = 7;
+export const OPEX_PARSER_VERSION = 8;
 
 export const NON_CASH_LINES = [
   /^bank revaluations?$/i,
@@ -232,6 +236,21 @@ function parseSection(report, strict, loose = null) {
 }
 
 /**
+ * Cost-of-sales lines that are not the cost of running a program. The model has
+ * no per-program figure for them, so counting them as supplier payments would
+ * make every season look overpaid.
+ */
+export const NOT_PROGRAM_COST = ["contractors - headquarters", "commission"];
+
+/** Program cost out of a P&L report, without the lines named above. */
+export function parseProgramCost(report) {
+  const direct = parseDirectCosts(report);
+  return direct.lines
+    .filter((l) => !NOT_PROGRAM_COST.includes(String(l.name).trim().toLowerCase()))
+    .reduce((s, l) => s + l.amount, 0);
+}
+
+/**
  * Operating expenses for one month, cash view.
  *
  * One P&L call per month. Cached by the caller the same way bank months are, so
@@ -253,6 +272,18 @@ export async function fetchMonthOpex(accessToken, tenantId, key, patterns = NON_
   const parsed = parseOperatingExpenses(report, patterns);
   const direct = parseDirectCosts(report);
   const revenue = parseRevenue(report);
+
+  // The same month counted when money moved, not when it was billed. A second
+  // call because Xero gives one basis per report. If it fails the month keeps
+  // everything else, and null says "not known" rather than "nothing paid".
+  let programCostCash = null;
+  try {
+    programCostCash = Math.round(parseProgramCost(await xeroGet(accessToken, tenantId, "Reports/ProfitAndLoss", {
+      fromDate: from, toDate: to, standardLayout: "true", paymentsOnly: "true",
+    })));
+  } catch (err) {
+    console.warn(`[cash-opex] ${key}: cash-basis program cost not read: ${err.message}`);
+  }
 
   return {
     month: key,
@@ -279,6 +310,7 @@ export async function fetchMonthOpex(accessToken, tenantId, key, patterns = NON_
     // operating expenses so the two can never be added together by accident —
     // Overheads is already its own row.
     programCost: direct.total,
+    programCostCash,
     programCostSectionFound: direct.sectionFound,
     programCostTopLines: direct.lines
       .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))
@@ -344,6 +376,8 @@ export async function fetchMonthOpex(accessToken, tenantId, key, patterns = NON_
  */
 export function isOpexRecordCurrent(record, version = OPEX_PARSER_VERSION) {
   if (!record) return false;
+  // A month whose cash-basis call failed is fetched again, not kept as a gap.
+  if (record.parserVersion >= 8 && record.programCostCash === null) return false;
   const stored = Number(record.parserVersion ?? 1);
   return Number.isFinite(stored) && stored >= version;
 }

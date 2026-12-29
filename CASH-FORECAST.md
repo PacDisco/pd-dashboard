@@ -11,7 +11,7 @@ you build confidence, then retire whichever you don't want.
 - **Fiscal year:** April – March
 - **Recognition:** September (Fall), January (Spring), June (Summer) — the month
   before each season starts
-- **Cash:** deposit at booking, balance N days before departure
+- **Cash:** each season follows the year before, adjusted for what has been paid
 - **Treasury:** funds collected in USD, converted to NZD only as NZD is needed
 - **Roles:** `admin`, `operations`
 
@@ -40,6 +40,7 @@ cash-forecast/
   app.js          client; imports engine.mjs directly
   engine.mjs      the forecast — pure functions, no I/O, no clock
   model.mjs       types and defaults
+  timing.mjs      when each season's money moves (pure)
   report.mjs      one fiscal year cut out of the forecast, for the PDF (pure)
   report-pdf.js   draws that year as a PDF in the browser
   vendor/         jsPDF + AutoTable, loaded on the first export only
@@ -48,6 +49,7 @@ cash-forecast/
 netlify/functions/
   cash-forecast.mjs        GET  /api/cash-forecast   read model + actuals
   cash-admin.mjs           POST /api/cash-admin      save / restore
+  cash-timing.mjs          GET  /api/cash-timing     student payments from HubSpot
   cash-xero-sync.mjs       hourly     pulls each org
   cash-fx-sync.mjs         daily 20:00 UTC (8am NZ), refreshes USD/NZD
   cash-xero-auth.mjs       one-time consent kickoff
@@ -101,12 +103,47 @@ Keep them in step; the first controls the data, the second controls the page.
 
 | | Driven by | Shows up as |
 |---|---|---|
-| **Cash** | Deposit at booking + balance N days pre-departure, spread by the booking curve | Bank position |
+| **Cash** | Each season's payment pattern, less what is already paid | Bank position |
 | **Recognition** | One event per season, the month before it starts | Revenue moved to sales |
 
 The gap between them is deferred revenue, shown as its own row. It should rise
 as cash lands and drop to zero in the recognition month. If it doesn't,
 something is wrong with the inputs — the signal the workbook couldn't give.
+
+## When money moves
+
+`cash-forecast/timing.mjs` decides which month each season's money moves in. The
+Payment rules tab shows and controls it.
+
+**Shape.** Each season follows the last finished year of the same season: Fall
+2027 follows Fall 2026. It moves on by itself. "Type it in" replaces it.
+
+| | Read from | A year is used when |
+|---|---|---|
+| Students | Dated payments on HubSpot deals (`payment_1`…`payment_15`) | it has finished, and 80% of the money has a date |
+| Suppliers | Xero P&L Cost of Sales, cash basis, without headquarters contractors and commission | all five months from two before the start to two after are stored |
+
+Until a year qualifies, the starting curves in `timing.mjs` are used. Summer
+suppliers have no measured curve: Summer falls inside Fall's run-up, so it can
+only be separated by Season tags in Xero.
+
+**Early and late.** What has been paid comes off the season's total, and only
+the rest is forecast, over the months that are left.
+
+- Students: money that arrived after the last locked month is placed in the month
+  it arrived. Income still unpaid once a season has started is not forecast, and
+  the page warns about it.
+- Suppliers: finished months use the Xero total. Splitting a month between seasons
+  uses Season tags if they cover 80% of program cost. Otherwise it is estimated
+  from what each season was planned to cost. An unpaid balance is carried for one
+  month past the end of the pattern, then dropped. The switch on the tab turns
+  the supplier adjustment off.
+
+A season that costs more than planned looks the same as one paid early.
+
+`GET /api/cash-timing` reads HubSpot (needs `HUBSPOT_TOKEN`) and caches the totals
+for 30 minutes. It returns season totals only, never names. Tests:
+`node test/cash-timing.test.mjs`.
 
 ## Treasury
 
@@ -233,9 +270,8 @@ chart-of-accounts depth. Confirm the numbers before anyone plans on them.
 
 ## Known limits
 
-- **Placeholder inputs.** Per-program pax, departure dates, supplier cost
-  phasing, the booking curve, the deposit amount and the USD/NZD opening split
-  are all seeded guesses. Any figure shown before you set these is a
+- **Placeholder inputs.** Per-program pax, departure dates, Summer supplier
+  phasing and the USD/NZD opening split start as seeded guesses. Any figure shown before you set these is a
   demonstration, not a forecast.
 - **GST and PAYE are absent.** Neither existed in the workbook. For an NZ entity
   they are among the largest and lumpiest movements in the year. Add them as

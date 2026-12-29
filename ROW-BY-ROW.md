@@ -1,5 +1,10 @@
 # How every row on the Cash flow tab is calculated
 
+> **Out of date, kept for history.** This describes the first version, September
+> 2026. Closed months, opening balances and overheads now come from Xero, student
+> payments from HubSpot, and payment timing from the year before. See
+> `CASH-FORECAST.md`.
+
 Each row below gives the rule, then traces a real figure from the current
 dashboard so you can check it yourself rather than take my word for it.
 

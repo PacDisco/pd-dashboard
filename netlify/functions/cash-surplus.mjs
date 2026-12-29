@@ -17,6 +17,7 @@ import {
 import { fiscalMonthKeys } from "./_shared/cash-xero.mjs";
 import { surplusView } from "./_shared/cash-surplus.mjs";
 import { buildForecast } from "../../cash-forecast/engine.mjs";
+import { loadTimingData } from "./_shared/cash-timing-data.mjs";
 
 export default async (req) => {
   const user = await requireCashRole(req, "read", "cash-surplus");
@@ -53,8 +54,12 @@ export default async (req) => {
    * would give two answers to one question, and the two would drift the first
    * time either changed. What this reads off the engine is the accrual pair —
    * recognisedRevenue and programCostsOut — and never the cash rows. */
+  const timingData = await loadTimingData();
   const forecast = buildForecast({
     ...assumptions,
+    // The season shapes only. What has been PAID is a cash question, and this
+    // view nets closed months against the books itself.
+    timingData: { suppliers: { curves: timingData?.suppliers?.curves ?? [] } },
     monthlyOverheads: overheads.months,
     monthlyOverheadsForward: overheads.forward,
     monthlyOverheadsForwardSources: overheads.forwardSources,

@@ -20,6 +20,7 @@
  *
  * Conflating those two is what makes the current workbook hard to trust.
  */
+import { monthLeft, seasonCurve, spreadRemaining, supplierSchedule } from "./timing.mjs";
 /* ------------------------------------------------------------------ *
  * Fiscal calendar helpers. Fiscal year runs April → March.
  * ------------------------------------------------------------------ */
@@ -173,13 +174,18 @@ export function legacyRecognitionMonthFor(program, recognitionMonths) {
 /* ------------------------------------------------------------------ */
 function rulesFor(assumptions, program) {
     const override = assumptions.paymentRulesByProgram[program.id] ?? {};
+    // With season timing on, a program follows its season's curve unless it has
+    // been given one of its own.
+    const seasonal = assumptions.timing
+        ? seasonCurve(assumptions, "students", program.season, parseISODate(program.startDate).year).points
+        : null;
     return {
         ...assumptions.defaultPaymentRules,
         ...override,
         bookingCurve: override.bookingCurve ?? assumptions.defaultPaymentRules.bookingCurve,
         balanceCurve: override.balanceCurve ?? assumptions.defaultPaymentRules.balanceCurve,
         nzdReceiptShare: override.nzdReceiptShare ?? assumptions.defaultPaymentRules.nzdReceiptShare,
-        receiptsCurve: override.receiptsCurve ?? assumptions.defaultPaymentRules.receiptsCurve,
+        receiptsCurve: override.receiptsCurve ?? seasonal ?? assumptions.defaultPaymentRules.receiptsCurve,
     };
 }
 function toBase(amount, currency, fxRates) {
@@ -190,6 +196,10 @@ function toBase(amount, currency, fxRates) {
         return NaN;
     }
     return amount * rate;
+}
+/** What students have paid, fresh from the browser or cached by the server. */
+function collectedData(assumptions) {
+    return assumptions.collectedToDate ?? assumptions.timingData?.students?.collected ?? null;
 }
 /**
  * A program's share of what its season has already collected, in the program's
@@ -203,7 +213,7 @@ function toBase(amount, currency, fxRates) {
  * the split between its programs is an allocation.
  */
 function collectedShareFor(program, assumptions, warnings) {
-    const c = assumptions.collectedToDate;
+    const c = collectedData(assumptions);
     if (!c || !c.bySeason) return null;
     const year = parseISODate(program.startDate).year;
     const key = `${program.season} ${year}`;
@@ -223,6 +233,18 @@ function collectedShareFor(program, assumptions, warnings) {
         if (!warnings.includes(msg)) warnings.push(msg);
     }
     return paid * ((Number(program.paxForecast) || 0) * (Number(program.price) || 0)) / planned;
+}
+/**
+ * The same money by the month it arrived, scaled to this program's share.
+ * Null when the source has no payment dates.
+ */
+function collectedByMonthFor(program, assumptions, collected) {
+    const c = collectedData(assumptions);
+    const key = `${program.season} ${parseISODate(program.startDate).year}`;
+    const byMonth = c?.byMonth?.[key];
+    const paid = Number(c?.bySeason?.[key]);
+    if (!byMonth) return null;
+    return Object.fromEntries(Object.entries(byMonth).map(([k, v]) => [k, paid > 0 ? v * collected / paid : 0]));
 }
 /**
  * Stress test: a percentage applied to a season's income, keyed "Spring 2027".
@@ -340,6 +362,17 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
         };
     });
     const contributions = [];
+    const nowKey = monthKey(today.getUTCFullYear(), today.getUTCMonth() + 1);
+    // Season timing: per season, planned / paid / expected by now / still to come.
+    const studentStatus = new Map();
+    const unpaidAfterStart = new Map();
+    const supplierGroups = new Map();
+    const addStatus = (key, program, v) => {
+        const row = studentStatus.get(key) ?? { season: program.season, year: parseISODate(program.startDate).year,
+            planned: 0, paid: 0, expected: 0, remaining: 0 };
+        for (const k of Object.keys(v)) row[k] += v[k];
+        studentStatus.set(key, row);
+    };
     // Cash collected per program across all time, so deferred revenue can be
     // tracked even when collection starts before this fiscal year.
     let deferredOpening = 0;
@@ -400,6 +433,7 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
         const balance = price - deposit;
         /* ---- cash in ---- */
         const departure = parseISODate(program.startDate);
+        const seasonKey = `${program.season} ${departure.year}`;
 
         // ONE RECEIPTS CURVE, when it is set.
         //
@@ -449,7 +483,39 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
                 const openShare = open.reduce((s, p) => s + p.share, 0);
                 // The season's (stressed) total less what is already paid.
                 const remaining = Math.max(0, pax * price * incomeFactor - collected);
-                if (open.length && openShare > 0) {
+                const byMonth = collectedByMonthFor(program, assumptions, collected);
+                if (byMonth) {
+                    // PAYMENT DATES KNOWN: early and late both take care of
+                    // themselves.
+                    //
+                    // Money that arrived after the last closed month is not in
+                    // the Xero balance the forecast starts from, so it is placed
+                    // in the month it arrived. It used to be taken off the
+                    // remainder and added nowhere, which lost it entirely.
+                    // Whatever is unpaid then goes over the months still ahead,
+                    // so a late season moves later instead of sitting in a month
+                    // that has already passed.
+                    const depKey = monthKey(departure.year, departure.month);
+                    const ahead = open.filter((p) => p.key >= nowKey)
+                        .map((p) => ({ key: p.key, share: p.key === nowKey ? p.share * monthLeft(today) : p.share }));
+                    const firstOpen = closedThrough && closedThrough >= nowKey
+                        ? monthKey(...Object.values(addMonths(...closedThrough.split("-").map(Number), 1))) : nowKey;
+                    for (const p of open) p.cash = 0;
+                    const place = (key, cash) => {
+                        const [year, month] = key.split("-").map(Number);
+                        points.push({ month: { year, month }, key, share: 0, cash });
+                    };
+                    for (const [key, cash] of Object.entries(byMonth)) if (isOpen(key)) place(key, cash);
+                    for (const s of spreadRemaining(remaining, ahead, firstOpen <= depKey ? firstOpen : null)) place(s.key, s.amount);
+                    if (firstOpen > depKey) unpaidAfterStart.set(seasonKey, (unpaidAfterStart.get(seasonKey) ?? 0) + remaining);
+                    const passed = points.filter((p) => p.share > 0 && p.key < nowKey).reduce((s, p) => s + p.share, 0)
+                        + (points.find((p) => p.share > 0 && p.key === nowKey)?.share ?? 0) * (1 - monthLeft(today));
+                    // "Still to come" is what the forecast carries, so money
+                    // given up on above is not in it.
+                    addStatus(seasonKey, program, { planned: pax * price * incomeFactor, paid: collected,
+                        expected: pax * price * incomeFactor * passed, remaining: firstOpen > depKey ? 0 : remaining });
+                }
+                else if (open.length && openShare > 0) {
                     for (const p of open) p.cash = remaining * p.share / openShare;
                 }
                 else if (remaining > 0 && closedThrough) {
@@ -483,7 +549,7 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             }
         }
         else {
-            if (assumptions.collectedToDate?.bySeason?.[`${program.season} ${departure.year}`] !== undefined) {
+            if (collectedData(assumptions)?.bySeason?.[`${program.season} ${departure.year}`] !== undefined) {
                 const msg = `${program.name}: uses the deposit/balance curves, which do not net off what students have already paid. Switch to the single receipts curve to use collected-to-date.`;
                 if (!warnings.includes(msg)) warnings.push(msg);
             }
@@ -547,8 +613,19 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             }
         }
         /* ---- cash out ---- */
-        const phasing = normalise(assumptions.costPhasing.offsets);
-        for (const point of phasing) {
+        // With season timing on, a season's programs are costed together, after
+        // this loop: the measured curve is the whole season's, counted from its
+        // first start month, and one month's Xero total covers all of them.
+        if (assumptions.timing) {
+            if (totalCost > 0) {
+                const start = monthKey(departure.year, departure.month);
+                const g = supplierGroups.get(seasonKey) ?? { name: seasonKey, season: program.season, year: departure.year, total: 0, start };
+                g.total += totalCost;
+                if (start < g.start) g.start = start;
+                supplierGroups.set(seasonKey, g);
+            }
+        }
+        else for (const point of normalise(assumptions.costPhasing.offsets)) {
             const costMonth = addMonths(departure.year, departure.month, point.monthOffset);
             const slot = dateToHorizonSlot(fy, costMonth.year, costMonth.month, horizon);
             if (slot !== null) {
@@ -604,6 +681,33 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             contribution: grossRevenue - totalCost,
             recognitionIndex: recSlot,
         });
+    }
+    let timingStatus = null;
+    if (assumptions.timing) {
+        const groups = [...supplierGroups.values()].map((g) => {
+            const c = seasonCurve(assumptions, "suppliers", g.season, g.year);
+            return { ...g, points: c.points, source: c.source };
+        });
+        const schedule = supplierSchedule(groups, assumptions.timingData?.suppliers, {
+            closedThrough: assumptions.actualsThroughMonth || null,
+            adjust: assumptions.timing.adjustSuppliers !== false,
+        });
+        for (const source of [schedule.planned, schedule.actual]) {
+            for (const [key, amount] of Object.entries(source)) {
+                const [y, m] = key.split("-").map(Number);
+                const slot = dateToHorizonSlot(fy, y, m, horizon);
+                if (slot !== null) months[slot].programCostsOut += amount;
+            }
+        }
+        warnings.push(...schedule.warnings);
+        for (const [key, amount] of unpaidAfterStart) {
+            const plan = studentStatus.get(key)?.planned ?? 0;
+            if (plan > 0 && amount > plan * 0.02) {
+                warnings.push(`${key}: ${Math.round(amount).toLocaleString("en-NZ")} USD of the planned income was never paid and the season has started, so it is not forecast to arrive. Check the pax and prices on the Programs tab.`);
+            }
+        }
+        const order = (a, b) => a.year - b.year || a.season.localeCompare(b.season);
+        timingStatus = { students: [...studentStatus.values()].sort(order), suppliers: schedule.status.sort(order) };
     }
     /* ---- overheads, capital, tax ----
      *
@@ -1063,6 +1167,9 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             emptyMonths: emptyFrom ? months.length - emptyFromIndex : 0,
         },
         programs: contributions,
+        // Per season: planned, paid, expected by now, still to come. Null on a
+        // model without season timing.
+        timing: timingStatus,
         totals: {
             // Fiscal year only. The horizon is longer now, and a year total
             // that quietly included six months of the next one would be wrong

@@ -21,6 +21,7 @@
 
 import { getStore } from "@netlify/blobs";
 import { defaultAssumptions } from "../../../cash-forecast/model.mjs";
+import { withTimingDefaults } from "../../../cash-forecast/timing.mjs";
 
 const STORE = "cash-assumptions";
 
@@ -39,12 +40,14 @@ export function currentFiscalYear(now = new Date()) {
 
 export async function loadAssumptions(fiscalYearStartYear) {
   const saved = await store().get(currentKey(fiscalYearStartYear), { type: "json" });
-  return saved ?? defaultAssumptions(fiscalYearStartYear);
+  return withTimingDefaults(saved ?? defaultAssumptions(fiscalYearStartYear));
 }
 
 export async function saveAssumptions(assumptions, editedBy) {
+  // Figures the page works out are never part of the model.
+  const { timingData, collectedToDate, ...model } = withTimingDefaults(assumptions);
   const next = {
-    ...assumptions,
+    ...model,
     updatedAt: new Date().toISOString(),
     updatedBy: editedBy,
   };
@@ -398,6 +401,24 @@ export function validateAssumptions(input) {
     }
     if (curve.reduce((s, p) => s + Number(p.share), 0) <= 0) {
       return { ok: false, error: `${which}: shares cannot all be zero` };
+    }
+  }
+
+  if (input.timing != null) {
+    const t = input.timing;
+    if (typeof t !== "object" || !["auto", "manual"].includes(t.mode)) {
+      return { ok: false, error: "timing.mode must be auto or manual" };
+    }
+    for (const [side, unit, lo, hi] of [["students", "monthsBefore", 0, 36], ["suppliers", "monthOffset", -24, 12]]) {
+      for (const [season, curve] of Object.entries(t.manual?.[side] ?? {})) {
+        if (!Array.isArray(curve) || curve.some((p) => !Number.isInteger(p?.[unit]) || p[unit] < lo || p[unit] > hi
+            || !Number.isFinite(p.share) || p.share < 0)) {
+          return { ok: false, error: `${season} ${side} timing: every month needs a share of at least 0` };
+        }
+        if (curve.length && curve.reduce((s, p) => s + p.share, 0) <= 0) {
+          return { ok: false, error: `${season} ${side} timing: shares cannot all be zero` };
+        }
+      }
     }
   }
 

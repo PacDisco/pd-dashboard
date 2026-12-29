@@ -14,6 +14,7 @@
 
 import { buildForecast } from "./engine.mjs";
 import { fiscalYearsIn, fiscalYearReport } from "./report.mjs";
+import { SEASON_LIST, START_MONTH, monthIndex, seasonCurve } from "./timing.mjs";
 
 const state = {
   assumptions: null,
@@ -47,9 +48,11 @@ const state = {
   tab: "forecast",
   saving: false,
   error: null,
-  // What each season has already collected, from /api/enrollment. See loadCollected.
-  collected: null,
-  collectedError: null,
+  // Last year's payment shapes and what has been paid so far. The student half
+  // is refreshed after the first render. See loadStudents.
+  timingData: null,
+  studentsLoaded: false,
+  studentsError: null,
   // Percentage applied to BUDGETED overhead months only, to compare the
   // forecast at budget with a heavier or lighter spend. View-only: not saved.
   ohAdjPct: 0,
@@ -86,6 +89,7 @@ async function boot() {
   try {
     const data = await api("/cash-forecast");
     state.assumptions = data.assumptions;
+    state.timingData = data.timingData ?? null;
     state.actuals = data.actuals;
     state.fx = data.fx ?? null;
     state.actualMonthsAvailable = data.actualMonthsAvailable ?? [];
@@ -104,36 +108,29 @@ async function boot() {
     return showGate(err.message);
   }
   render();
-  loadCollected();
+  loadStudents();
 }
 
 /**
- * What each season has ALREADY collected, from the enrollment dashboard.
+ * What students have paid, by season and month, from HubSpot.
  *
- * The engine nets this off the receipts it projects for open months, so money
- * students paid months ago (and that is already in the Xero balance) is not
- * forecast to arrive a second time. Loaded after the first render because the
- * enrollment endpoint is slow (it resolves contacts and applications); until it
- * arrives — or if it fails — the forecast is shown as before, with a warning.
+ * Loaded after the first render because HubSpot is slow. The page opens on the
+ * figures the server last cached, then moves to these. If this fails and there
+ * is nothing cached, money already paid cannot be taken off what is still to
+ * come, so the forecast is too high and the page says so.
  */
-async function loadCollected() {
+async function loadStudents() {
   try {
-    const data = await api("/enrollment");
-    const tabs = [...(data.currentTabs || []), ...(data.pastTabs || [])];
-    const bySeason = {};
-    for (const tab of tabs) {
-      // Same money rule as the enrollment dashboard: College Credit rows are
-      // not program tuition. Dropped students' payments were received, so count.
-      const paid = (tab.deals || [])
-        .filter((d) => !d.excludeFromCount)
-        .reduce((s, d) => s + (Number(d.totalPaid) || 0), 0);
-      bySeason[tab.key || `${tab.season} ${tab.year}`] = paid;
-    }
-    state.collected = { currency: "USD", asOf: data.updatedAt || new Date().toISOString(), bySeason };
-    state.collectedError = null;
+    const data = await api("/cash-timing");
+    state.timingData = { ...state.timingData, students: data.students };
+    state.studentsLoaded = true;
+    state.studentsError = data.stale
+      ? `HubSpot could not be read (${data.stale}), so student payments are as at ${new Date(data.students.fetchedAt).toLocaleString("en-NZ")}.`
+      : null;
   } catch (err) {
-    state.collected = null;
-    state.collectedError = `Collected-to-date could not be loaded from the enrollment dashboard (${err.message}), so receipts still to come are not netted against what students have already paid and are overstated for any season that has paid early.`;
+    state.studentsError = state.timingData?.students
+      ? `Student payments could not be refreshed (${err.message}). Showing ${new Date(state.timingData.students.fetchedAt).toLocaleString("en-NZ")}.`
+      : `${err.message}. Money students have already paid is not being taken off what is still to come, so income is overstated for any season that has started paying.`;
   }
   render();
 }
@@ -251,8 +248,8 @@ function effectiveAssumptions(ohPct = state.ohAdjPct, incomeAdj = state.incomeAd
       openingRateSource: state.openings.openingRateSource,
     } : null,
     fxRates: { ...a.fxRates, [cur]: resolvedRate() },
-    // Not saved: fetched fresh from the enrollment dashboard on every load.
-    collectedToDate: state.collected ?? null,
+    // Not saved: worked out from HubSpot and Xero on every load.
+    timingData: state.timingData,
     // Not saved: the stress-test settings on the Cash flow tab.
     incomeAdjBySeason: incomeAdj && Object.keys(incomeAdj).length ? incomeAdj : null,
   };
@@ -287,9 +284,9 @@ function effectiveAssumptions(ohPct = state.ohAdjPct, incomeAdj = state.incomeAd
  * after each keystroke.
  */
 function displayForecast() {
-  // The server's forecast does not know what students have already paid, so
-  // once that is loaded the browser runs the same chain itself with it.
-  const needsLocal = Boolean(state.collected) || Boolean(state.ohAdjPct) ||
+  // The server ran on the student payments it had cached. Once newer ones are
+  // loaded the browser runs the same chain itself with them.
+  const needsLocal = state.studentsLoaded || Boolean(state.ohAdjPct) ||
     Object.values(state.incomeAdj || {}).some((v) => Number(v));
   if (!state.dirty && state.serverForecast && !needsLocal) return state.serverForecast;
   // While editing, run the SAME chain the server runs — same engine, same
@@ -448,7 +445,7 @@ function warnings(f) {
   else if (state.actuals.tokenHealth?.needsAttention)
     all.push(`Xero connection expires in ${state.actuals.tokenHealth.daysRemaining} days — re-authorise before then.`);
   if (state.error) all.push(state.error);
-  if (state.collectedError) all.push(state.collectedError);
+  if (state.studentsError) all.push(state.studentsError);
   if (!all.length) return "";
   return `<ul class="warnings">${all.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>`;
 }
@@ -723,34 +720,31 @@ function actualsPanel() {
 
 /* ---------------- programs ---------------- */
 
-/** Collected to date against planned, per season, so the netting is visible. */
-function collectedNote(f) {
-  if (!state.collected) {
-    return `<p class="foot"><b>Collected to date:</b> loading from the enrollment dashboard…</p>`;
-  }
-  const a = state.assumptions;
-  const planned = {};
-  for (const p of a.programs || []) {
-    if (!p.active) continue;
-    const key = `${p.season} ${String(p.startDate || "").slice(0, 4)}`;
-    planned[key] = (planned[key] || 0) + (Number(p.paxForecast) || 0) * (Number(p.price) || 0);
-  }
-  const rows = Object.keys(planned)
-    .filter((k) => state.collected.bySeason[k] !== undefined)
-    .sort()
-    .map((k) => {
-      const paid = state.collected.bySeason[k];
-      const left = Math.max(0, planned[k] - paid);
-      return `<tr><td class="lab">${escapeHtml(k)}</td><td>${money(planned[k])}</td><td>${money(paid)}</td><td><b>${money(left)}</b></td></tr>`;
-    }).join("");
-  if (!rows) return "";
+/** How each season is tracking: paid so far against where it should be by now. */
+function trackingNote(f) {
+  const t = f.timing;
+  if (!t) return "";
+  // Finished seasons drop off once nothing more is due.
+  const live = (r) => r.paid === null || r.remaining > 0 || r.expected < r.planned * 0.999;
+  const verdict = (r) => {
+    if (r.paid === null) return "not adjusted";
+    const gap = r.paid - r.expected;
+    if (Math.abs(gap) < Math.max(1, r.planned * 0.02)) return "on time";
+    return `${money(Math.abs(gap))} ${gap > 0 ? "ahead" : "behind"}`;
+  };
+  const table = (rows, unit) => rows.length ? `
+    <div class="scroll" style="max-width:860px"><table class="cftable tracking">
+      <thead><tr><th class="lab">Season</th><th>Planned</th><th>Expected by now</th><th>Paid so far</th><th>Against last year's pattern</th><th>Still to come</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr><th class="lab">${escapeHtml(`${r.season} ${r.year}`)}</th><td>${money(r.planned)}</td><td>${r.expected === null ? "" : money(r.expected)}</td><td>${r.paid === null ? "" : money(r.paid)}</td><td>${verdict(r)}</td><td><b>${r.remaining === null ? money(r.planned) : money(r.remaining)}</b></td></tr>`).join("")}</tbody>
+    </table></div>` : `<p class="foot">No ${unit} season is still open.</p>`;
+  const sup = state.timingData?.suppliers;
   return `
-    <h3 style="margin-top:18px">Collected to date <span class="stamp">USD · from the enrollment dashboard</span></h3>
-    <table class="cftable" style="max-width:640px">
-      <thead><tr><th class="lab">Season</th><th>Planned (pax × price)</th><th>Already paid</th><th>Still to come</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-    <p class="foot">Open months carry only <b>still to come</b>, spread by the receipts curve. What was paid before the last closed month is already in the Xero balance, so it is not forecast again. A season's total is exact; its split across programs is in proportion to pax × price.</p>`;
+    <h3 style="margin-top:18px">Students <span class="stamp">USD · HubSpot</span></h3>
+    ${table(t.students.filter(live), "student")}
+    <h3 style="margin-top:18px">Suppliers <span class="stamp">NZD · Xero${sup?.last ? ` to ${escapeHtml(sup.last)}` : ""}</span></h3>
+    ${table(t.suppliers.filter(live), "supplier")}
+    <p class="foot">Only <b>still to come</b> is forecast. Early payments reduce it. Late ones move into the months that are left.${
+      t.suppliers.some((r) => r.estimated) ? " Supplier payments are split between seasons by estimate, because too few carry a Season tag in Xero. Paying early and going over budget look the same here." : ""}</p>`;
 }
 
 function programsView(f) {
@@ -869,7 +863,7 @@ function programsView(f) {
       </table>
     </div>
     ${ro ? "" : `<button id="addprog" class="btn-primary" style="margin-top:14px">Add program</button>`}
-    ${collectedNote(f)}
+    ${trackingNote(f)}
     <p class="foot">Sorted by departure date, with a subtotal at each fiscal year end. Editing a row still edits the program it names — the order on screen changes, the underlying list does not.</p>
     <p class="foot"><b>Gross profit</b> is revenue less that program's own costs — what it contributes before any overhead. <b>GP %</b> states it against revenue, not as a markup on cost: the two differ by ten points or more and the markup always flatters. Red is under 20%, amber under 35%.</p>
     <p class="foot">Nothing here carries overheads. A program showing a positive gross profit is not necessarily paying for itself — the year's overheads have to come out of the subtotal, which is the comparison the Surplus tab makes.</p>
@@ -1531,7 +1525,7 @@ function costCurvePanel() {
   if (!c) {
     return `<section class="closebox">
       <h2>Cost phasing <span class="stamp">from the books</span></h2>
-      <p class="foot">The model spreads a program's cost 25% the month before departure and 45% in the departure month. That shape was invented. This reads what was actually paid, per season, against each season's departure.</p>
+      <p class="foot">The model spreads a program's cost 25% the month before departure and 45% in the departure month. That was the old assumption. This reads what was actually paid, per season, against each season's departure.</p>
       <button class="btn-diag" id="loadcurve" ${state.curveBusy ? "disabled" : ""}>
         ${state.curveBusy ? "Reading the books…" : "Derive from actual spend"}
       </button>
@@ -1665,17 +1659,10 @@ function costCurvePanel() {
 function paymentsView() {
   const r = state.assumptions.defaultPaymentRules;
   const ro = !state.canEdit;
-  const sum = r.bookingCurve.reduce((s, p) => s + p.share, 0);
   return `
-    ${costCurvePanel()}
+    ${timingPanel(ro)}
     <div class="two">
       <section>
-        ${r.receiptsCurve?.length ? "" : `
-        <h2>When students pay</h2>
-        <label class="field"><span>Deposit at booking</span>
-          <input type="number" id="deposit" value="${r.deposit}" step="50" ${ro ? "disabled" : ""}></label>
-        <label class="field"><span>Balance due, days before departure</span>
-          <input type="number" id="baldays" value="${r.balanceDueDaysBeforeDeparture}" step="5" ${ro ? "disabled" : ""}></label>`}
         <h2>Treasury</h2>
         <label class="field"><span>Minimum NZD balance to hold</span>
           <input type="number" id="buffer" value="${state.assumptions.baseMinimumBuffer ?? 0}" step="10000" ${ro ? "disabled" : ""}></label>
@@ -1685,94 +1672,76 @@ function paymentsView() {
         <p class="foot">Funds arrive in USD except for students who pay NZD directly. That portion lands in the NZD account already converted, so it never passes through the treasury block. <b>This does not change Cash in, the closing position, or the rate sensitivity</b> — an NZD payment is the USD price converted at the day's rate, so it moves with the rate exactly as a USD payment does. What it changes is how much you actually have to convert, and when the NZD account is short.</p>
       </section>
       ${ratePanel(ro)}
-      ${receiptsCurveSection(ro, sum)}
-    </div>`;
+    </div>
+    ${costCurvePanel()}`;
+}
+
+/** Seasons to show, each with the next year of it in the model. */
+function timingSeasons() {
+  const now = new Date();
+  const from = now.getUTCFullYear() * 12 + now.getUTCMonth();
+  return SEASON_LIST.map((season) => {
+    const years = (state.assumptions.programs ?? [])
+      .filter((p) => p.active && p.season === season && /^\d{4}-\d{2}/.test(p.startDate ?? ""))
+      .map((p) => ({ year: Number(p.startDate.slice(0, 4)), at: monthIndex(p.startDate) }))
+      .sort((a, b) => a.at - b.at);
+    const next = years.find((y) => y.at >= from);
+    // Next one not in the model yet: show what it would follow.
+    const upcoming = now.getUTCMonth() + 1 >= START_MONTH[season] ? now.getUTCFullYear() + 1 : now.getUTCFullYear();
+    return { season, year: next?.year ?? upcoming };
+  });
 }
 
 /**
- * The single receipts curve.
+ * When money moves, per season: last year's shape, or a typed one.
  *
- * Deposits and balances were modelled separately for weeks, and every part of
- * that split turned out to be unverifiable — one part-paid invoice per student
- * means nothing in Xero says which instalment a payment was. Four inputs that
- * could each be wrong, with no way to check any of them.
- *
- * One curve. Measurable from receivable receipts, which is the point.
+ * Automatic is the default and needs nothing done: each season follows the last
+ * finished year of the same season, and moves on by itself when the next one
+ * finishes.
  */
-function receiptsCurveSection(ro, legacySum) {
-  const r = state.assumptions.defaultPaymentRules;
-  const curve = r.receiptsCurve;
-
-  if (!curve?.length) {
-    return `<section>
-      <h2>Payment timing <span class="stamp warn">deposits &amp; balances</span></h2>
-      <p class="foot">This model still splits cash into a deposit at booking and a balance due ${escapeHtml(String(r.balanceDueDaysBeforeDeparture))} days before departure, timed by two separate curves. None of that split can be checked against Xero — a part-paid invoice does not say which instalment a payment was.</p>
-      ${ro ? "" : `<button id="useReceiptsCurve" class="btn-primary">Switch to one revenue curve</button>`}
-      <p class="foot">Switching replaces four inputs with one and does not change the year's total, only its timing.</p>
-    </section>`;
-  }
-
-  const sum = curve.reduce((s, p) => s + p.share, 0);
-  const within60 = curve.filter((p) => p.monthsBefore <= 2).reduce((s, p) => s + p.share, 0);
-
-  return `<section>
-    <h2>Revenue timing <span class="stamp ${Math.abs(sum - 1) > 0.001 ? "warn" : ""}">${(sum * 100).toFixed(1)}%</span></h2>
-    <p class="foot">Share of a program's full price that arrives this many months before departure. <b>${((within60 / (sum || 1)) * 100).toFixed(0)}% lands within 60 days.</b></p>
-    <div class="curve">
-      ${curve.map((p, i) => `
-        <label class="curverow ${p.monthsBefore <= 2 ? "near" : ""}">
-          <span>${p.monthsBefore}mo</span>
-          <input type="number" data-rcurve="${i}" value="${(p.share * 100).toFixed(1)}" step="0.1" ${ro ? "disabled" : ""}>
-          <span class="pc">%</span>
-          <span class="bar"><i style="width:${Math.min(100, p.share * 250)}%"></i></span>
-        </label>`).join("")}
+function timingPanel(ro) {
+  const t = state.assumptions.timing;
+  if (!t) return "";
+  const manual = t.mode === "manual";
+  const seasons = timingSeasons();
+  const a = effectiveAssumptions();
+  const grid = (side, unit, offsets, heading) => `
+    <div class="scroll"><table class="cftable timing" data-side="${side}">
+      <thead><tr><th class="lab">Season</th>${offsets.map((o) => `<th>${heading(o)}</th>`).join("")}<th>Total</th><th>Follows</th></tr></thead>
+      <tbody>${seasons.map(({ season, year }) => {
+        const c = seasonCurve(a, side, season, year);
+        const share = (o) => c.points.filter((p) => o === offsets[0] && side === "students" ? p[unit] >= o : p[unit] === o)
+          .reduce((s, p) => s + p.share, 0);
+        const total = c.points.reduce((s, p) => s + p.share, 0);
+        return `<tr><th class="lab">${season} ${year}</th>${offsets.map((o) => `<td>${manual
+          ? `<input type="number" min="0" step="1" style="width:62px" aria-label="${season} ${side} ${heading(o)}, percent" data-timing="${side}" data-season="${season}" data-year="${year}" data-offset="${o}" value="${(share(o) * 100).toFixed(1)}" ${ro ? "disabled" : ""}>`
+          : `${Math.round(share(o) * 100)}%`}</td>`).join("")}<td${Math.abs(total - 1) > 0.005 ? ' class="neg"' : ""}>${Math.round(total * 100)}%</td><td>${escapeHtml(c.source)}</td></tr>`;
+      }).join("")}</tbody>
+    </table></div>`;
+  // Only where it matters: the year a season would have followed, and why not.
+  const skipped = seasons.map(({ season, year }) => {
+    if (seasonCurve(a, "students", season, year).kind !== "baseline") return "";
+    const n = (state.timingData?.students?.notUsed ?? []).filter((x) => x.season === season && x.year < year)
+      .sort((x, y) => y.year - x.year)[0];
+    return n ? `${n.season} ${n.year} can't be followed yet: ${n.reason}. ` : "";
+  }).join("");
+  return `<section class="closebox" id="timing">
+    <h2>When money moves <span class="stamp">${manual ? "typed in" : "automatic"}</span></h2>
+    <div style="margin:8px 0" role="radiogroup" aria-label="Payment timing">
+      <label><input type="radio" name="tmode" value="auto" ${manual ? "" : "checked"} ${ro ? "disabled" : ""}> Follow last year</label>
+      <label style="margin-left:18px"><input type="radio" name="tmode" value="manual" ${manual ? "checked" : ""} ${ro ? "disabled" : ""}> Type it in</label>
     </div>
-    <p class="foot">A starting estimate. Replace it with the measured distribution once receivable receipts are flowing — that is the one input this whole model rests on, and the only one Xero can settle. Shares normalise to 100%, so the year's total never changes; only the timing does.</p>
-  </section>`;
-}
-
-/**
- * When the balance is actually paid.
- *
- * The model used to drop the whole balance into a single month — the due date —
- * which is why the table showed money arriving in two or three months a year and
- * nothing in between. Students pay across a range, with the bulk inside the last
- * 60 days. The annual total is unchanged either way; what moves is WHICH MONTH
- * the money shows up in, which is the entire output of a cash forecast.
- */
-function balanceCurveSection(ro) {
-  const r = state.assumptions.defaultPaymentRules;
-  const curve = r.balanceCurve;
-
-  if (!curve?.length) {
-    return `<section>
-      <h2>Balance payments <span class="stamp warn">single lump</span></h2>
-      <p class="foot">The whole balance is currently landing in one month, ${escapeHtml(String(r.balanceDueDaysBeforeDeparture))} days before departure. Real payments arrive across a range.</p>
-      ${ro ? "" : `<button id="addbalcurve" class="btn-primary">Spread it across months</button>`}
-    </section>`;
-  }
-
-  const sum = curve.reduce((s, p) => s + p.share, 0);
-  // "Within 60 days" is offsets 2, 1 and 0 — the window Jake described as
-  // carrying the bulk. Surfacing it makes the curve checkable at a glance
-  // instead of requiring someone to add up seven boxes.
-  const within60 = curve
-    .filter((p) => p.monthsBefore <= 2)
-    .reduce((s, p) => s + p.share, 0);
-
-  return `<section>
-    <h2>Balance payments <span class="stamp ${Math.abs(sum - 1) > 0.001 ? "warn" : ""}">${(sum * 100).toFixed(1)}%</span></h2>
-    <p class="foot">Share of the balance paid this many months before departure. <b>${((within60 / (sum || 1)) * 100).toFixed(0)}% lands within 60 days.</b></p>
-    <div class="curve">
-      ${curve.map((p, i) => `
-        <label class="curverow ${p.monthsBefore <= 2 ? "near" : ""}">
-          <span>${p.monthsBefore}mo</span>
-          <input type="number" data-balcurve="${i}" value="${(p.share * 100).toFixed(1)}" step="0.5" ${ro ? "disabled" : ""}>
-          <span class="pc">%</span>
-          <span class="bar"><i style="width:${Math.min(100, p.share * 250)}%"></i></span>
-        </label>`).join("")}
-    </div>
-    <p class="foot">A starting shape, not a measurement — replace it with the real distribution once receivable receipts are flowing. Shares normalise to 100%, so the year's total never changes; only the timing does.</p>
+    <p class="foot">${manual
+      ? "Each row is spread to 100%, so these change the timing and never the amount."
+      : "Each season follows the last finished year of the same season, and moves on by itself when the next one finishes. A starting curve is used until there is a year to follow."}</p>
+    <h3>Students paying</h3>
+    ${grid("students", "monthsBefore", [6, 5, 4, 3, 2, 1, 0], (o) => o === 6 ? "6+ months before" : o === 0 ? "Start month" : `${o} before`)}
+    ${!manual && skipped ? `<p class="foot">${escapeHtml(skipped)}</p>` : ""}
+    <h3 style="margin-top:18px">Paying suppliers</h3>
+    ${grid("suppliers", "monthOffset", [-2, -1, 0, 1, 2], (o) => o === 0 ? "Start month" : o < 0 ? `${-o} before` : `${o} after`)}
+    <p style="margin-top:14px"><label><input type="checkbox" id="tadjust" ${t.adjustSuppliers !== false ? "checked" : ""} ${ro ? "disabled" : ""}> Adjust supplier costs when bills are paid early or late</label></p>
+    <p class="foot">Student income always adjusts to what has been paid.</p>
+    ${trackingNote(displayForecast())}
   </section>`;
 }
 
@@ -2223,12 +2192,6 @@ function wire() {
       touch();
     }));
 
-  el("deposit")?.addEventListener("change", (e) => {
-    state.assumptions.defaultPaymentRules.deposit = Number(e.target.value); touch();
-  });
-  el("baldays")?.addEventListener("change", (e) => {
-    state.assumptions.defaultPaymentRules.balanceDueDaysBeforeDeparture = Number(e.target.value); touch();
-  });
   document.querySelectorAll("[data-open]").forEach((input) =>
     input.addEventListener("change", (e) => {
       state.assumptions.openingBalances = {
@@ -2484,49 +2447,39 @@ function wire() {
       state.assumptions.fxRates[e.target.dataset.fx] = Number(e.target.value); touch();
     }));
 
-  document.querySelectorAll("[data-rcurve]").forEach((input) =>
+  document.querySelectorAll("input[name=tmode]").forEach((input) =>
     input.addEventListener("change", (e) => {
-      state.assumptions.defaultPaymentRules.receiptsCurve[Number(e.target.dataset.rcurve)].share =
-        Number(e.target.value) / 100;
+      const t = state.assumptions.timing;
+      // Switching to typed starts from what is on screen, so nothing jumps.
+      if (e.target.value === "manual") {
+        for (const { season, year } of timingSeasons()) for (const side of ["students", "suppliers"]) {
+          if (!t.manual[side][season]?.length) {
+            t.manual[side][season] = structuredClone(seasonCurve(effectiveAssumptions(), side, season, year).points);
+          }
+        }
+      }
+      t.mode = e.target.value;
       touch();
     }));
 
-  el("useReceiptsCurve")?.addEventListener("click", () => {
-    state.assumptions.defaultPaymentRules.receiptsCurve = [
-      { monthsBefore: 12, share: 0.006 }, { monthsBefore: 11, share: 0.008 },
-      { monthsBefore: 10, share: 0.010 }, { monthsBefore: 9, share: 0.013 },
-      { monthsBefore: 8, share: 0.016 }, { monthsBefore: 7, share: 0.019 },
-      { monthsBefore: 6, share: 0.028 }, { monthsBefore: 5, share: 0.035 },
-      { monthsBefore: 4, share: 0.050 }, { monthsBefore: 3, share: 0.090 },
-      { monthsBefore: 2, share: 0.250 }, { monthsBefore: 1, share: 0.340 },
-      { monthsBefore: 0, share: 0.135 },
-    ];
-    touch();
+  document.querySelectorAll("[data-timing]").forEach((input) =>
+    input.addEventListener("change", (e) => {
+      const { timing: side, season, offset } = e.target.dataset;
+      const unit = side === "students" ? "monthsBefore" : "monthOffset";
+      const at = Number(offset);
+      const curve = state.assumptions.timing.manual[side][season] ?? [];
+      // The first student column holds everything six or more months out.
+      const same = (p) => (side === "students" && at === 6 ? p[unit] >= 6 : p[unit] === at);
+      state.assumptions.timing.manual[side][season] = [
+        ...curve.filter((p) => !same(p)),
+        { [unit]: at, share: Math.max(0, Number(e.target.value) || 0) / 100 },
+      ];
+      touch();
+    }));
+
+  el("tadjust")?.addEventListener("change", (e) => {
+    state.assumptions.timing.adjustSuppliers = e.target.checked; touch();
   });
-
-  document.querySelectorAll("[data-balcurve]").forEach((input) =>
-    input.addEventListener("change", (e) => {
-      state.assumptions.defaultPaymentRules.balanceCurve[Number(e.target.dataset.balcurve)].share =
-        Number(e.target.value) / 100;
-      touch();
-    }));
-
-  el("addbalcurve")?.addEventListener("click", () => {
-    state.assumptions.defaultPaymentRules.balanceCurve = [
-      { monthsBefore: 6, share: 0.03 }, { monthsBefore: 5, share: 0.04 },
-      { monthsBefore: 4, share: 0.06 }, { monthsBefore: 3, share: 0.10 },
-      { monthsBefore: 2, share: 0.30 }, { monthsBefore: 1, share: 0.37 },
-      { monthsBefore: 0, share: 0.10 },
-    ];
-    touch();
-  });
-
-  document.querySelectorAll("[data-curve]").forEach((input) =>
-    input.addEventListener("change", (e) => {
-      state.assumptions.defaultPaymentRules.bookingCurve[Number(e.target.dataset.curve)].share =
-        Number(e.target.value) / 100;
-      touch();
-    }));
 
   document.querySelectorAll("[data-m]").forEach((input) =>
     input.addEventListener("change", (e) => {

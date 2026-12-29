@@ -25,6 +25,7 @@ import {
 import { isOpexRecordCurrent, OPEX_PARSER_VERSION } from "./_shared/cash-opex.mjs";
 import { loadRateSummary, planningRate } from "./_shared/cash-fx.mjs";
 import { fiscalMonthKeys } from "./_shared/cash-xero.mjs";
+import { loadTimingData } from "./_shared/cash-timing-data.mjs";
 import { buildForecast } from "../../cash-forecast/engine.mjs";
 
 export default async (req) => {
@@ -116,8 +117,13 @@ export default async (req) => {
     budgetMonths: budgetInfo?.months ?? null,
   });
 
+  // Last year's shapes and what has been paid so far. Never fatal: without it
+  // the engine uses the starting curves and the page says so.
+  const timingData = await loadTimingData();
+
   const effective = {
     ...assumptions,
+    timingData,
     openingBalances: openings.balances,
     // Passed through purely so a warning about the opening balance can say
     // WHICH opening it used and where that came from. The engine never computes
@@ -155,6 +161,7 @@ export default async (req) => {
     fiscalYear: `${fy}/${String(fy + 1).slice(2)}`,
     fiscalYearStartYear: fy,
     assumptions,
+    timingData,
     forecast,
     forecastOnly,
     actualMonthsAvailable: closable,
