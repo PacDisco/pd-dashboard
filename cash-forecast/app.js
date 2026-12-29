@@ -52,7 +52,7 @@ const state = {
   // Last year's payment shapes and what has been paid so far. The student half
   // is refreshed after the first render. See loadStudents.
   timingData: null,
-  // The Unearthed loan as Xero has it: { owed, asOf, history, error }.
+  // The Unearthed loan as Xero has it: balance, repayments made and to come.
   loanData: null,
   studentsLoaded: false,
   studentsError: null,
@@ -705,8 +705,8 @@ const monthName = (key) => new Date(`${key}-01T00:00:00Z`)
   .toLocaleDateString("en-NZ", { month: "short", year: "numeric", timeZone: "UTC" });
 
 /**
- * The Unearthed loan. The balance is Xero's. A repayment is in the cash flow
- * only while it is ticked; until then the money shows here as outstanding.
+ * The Unearthed loan. Repayments made are read from Xero and always count. Ones
+ * still to come count only while ticked; until then they are outstanding.
  */
 function loanPanel(f) {
   const d = state.loanData;
@@ -716,41 +716,58 @@ function loanPanel(f) {
     return head(failed || `<p class="foot">No balance from Xero yet. It is read every hour, or now with Overheads → Diagnostics → Refresh Xero data now.</p>`);
   }
   const stamp = `NZD · ${escapeHtml(d.name)} (${escapeHtml(d.code)}) · ${new Date(d.asOf).toLocaleDateString("en-NZ", { day: "numeric", month: "short", year: "numeric" })}`;
-  if (d.owed < 0) {
+  if (d.owed + (d.billed ?? 0) < 0) {
     return head(`${failed}<p>Xero shows Unearthed owing Pacific Discovery <b>${money(-d.owed)}</b>, so there is nothing to repay.</p>`, stamp);
   }
   const plan = f.loan;
   if (!plan) return "";
   const ro = !state.canEdit;
   const open = f.months.filter((m) => !m.isActual).map((m) => m.key);
+  const date = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-NZ", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const say = {
-    unticked: () => "Outstanding", "no-month": () => "Pick a month",
+    unticked: () => "Outstanding", "no-month": () => "Pick a month", passed: () => "Month has passed. Pick a later one",
     ok: (r) => `${money(r.counted)} in the cash flow`, capped: (r) => `${money(r.counted)} in the cash flow, which is all that is left`,
-    locked: () => "Month is locked. Pick a later one", "nothing-left": () => "Nothing left to repay",
-    passed: (r) => r.counted ? `${money(r.counted)} was repaid. Pick a later month for the rest` : "Not repaid. Pick a later month",
+    "nothing-left": () => "Nothing left to repay", paid: () => "Paid. Listed above from Xero",
+    counted: () => "Paid, in the cash flow", banked: () => "Paid, in the locked bank figures",
+    borrowed: () => "Borrowed. In the cash flow once its month is locked",
   };
-  const paid = Object.entries(plan.repaid).sort().reverse();
+  const tick = (attrs, on, label) => `<input type="checkbox" ${attrs} aria-label="${label}" ${on ? "checked" : ""} ${ro ? "disabled" : ""}>`;
+  const missing = d.monthsMissing ?? [];
+  const moves = Object.entries(plan.unexplained);
   return head(`${failed}
-    <table class="cftable" style="max-width:420px"><tbody>
-      <tr><th class="lab">Owed in Xero</th><td>${money(plan.owed)}</td></tr>
-      <tr><th class="lab">Repayments in the cash flow</th><td>${money(plan.included)}</td></tr>
+    <div class="scroll" style="max-width:460px"><table class="cftable"><tbody>
+      <tr><th class="lab">Still owed</th><td>${money(plan.owed)}</td></tr>
+      <tr><th class="lab">To be repaid in the cash flow</th><td>${money(plan.included)}</td></tr>
       <tr class="strong"><th class="lab">Outstanding, not in the cash flow</th><td>${money(plan.outstanding)}</td></tr>
-    </tbody></table>
-    <div class="scroll" style="max-width:900px;margin-top:12px"><table class="cftable">
-      <thead><tr><th class="lab">In cash flow</th><th>Month</th><th>Amount</th><th>Status</th><th></th></tr></thead>
-      <tbody>${plan.rows.map((r, i) => `<tr>
-        <th class="lab"><input type="checkbox" data-loan="include" data-i="${i}" aria-label="Include repayment ${i + 1} in the cash flow" ${r.include ? "checked" : ""} ${ro ? "disabled" : ""}></th>
-        <td><select data-loan="month" data-i="${i}" aria-label="Month of repayment ${i + 1}" ${ro ? "disabled" : ""}>
+    </tbody></table></div>
+    <h3 style="margin-top:18px">In Xero already</h3>
+    ${plan.recorded.length ? `<div class="scroll" style="max-width:900px;max-height:320px;overflow:auto"><table class="cftable">
+      <thead><tr><th class="lab">Date</th><th>Repaid</th><th>Borrowed</th><th>Status</th></tr></thead>
+      <tbody>${plan.recorded.map((r) => `<tr><th class="lab">${date(r.date)}</th><td>${r.kind === "repaid" ? money(r.amount) : ""}</td><td>${r.kind === "borrowed" ? money(r.amount) : ""}</td><td>${
+        r.unconverted ? `In ${escapeHtml(r.unconverted)}, no exchange rate for the month` : r.status === "borrowed" && !open.includes(r.month) ? "Borrowed, in the locked bank figures" : say[r.status](r)}</td></tr>`).join("")}</tbody>
+    </table></div>` : `<p class="foot">${missing.length ? "None found yet." : "Xero has no bank payments on this loan since the start of last financial year."}</p>`}
+    ${missing.length ? `<p class="foot"><b>${missing.length} month${missing.length === 1 ? " has" : "s have"} not been checked for repayments yet</b> (${missing.map(monthName).join(", ")}). They fill in with the hourly sync.</p>` : ""}
+    ${moves.length ? `<p class="foot">The balance also changed without a bank payment, usually a journal: ${moves.map(([k, v]) => `${monthName(k)} ${v > 0 ? "up" : "down"} ${money(Math.abs(v))}`).join(", ")}. No cash moved, so these are not in the cash flow.</p>` : ""}
+    <h3 style="margin-top:18px">Still to come</h3>
+    ${plan.upcoming.length || plan.rows.length ? `<div class="scroll" style="max-width:900px"><table class="cftable">
+      <thead><tr><th class="lab">In cash flow</th><th>From</th><th>Month</th><th>Amount</th><th>Status</th><th></th></tr></thead>
+      <tbody>${plan.upcoming.map((u) => `<tr>
+        <th class="lab">${tick(`data-loantick="${escapeHtml(u.id)}"`, u.include, `Include the repayment due ${date(u.date)}`)}</th>
+        <td>${u.source === "bill" ? "Xero bill" : "Xero, dated ahead"}</td><td>${date(u.date)}${u.overdue ? " (overdue)" : ""}</td><td>${money(u.amount)}</td><td>${say[u.status](u)}</td><td></td></tr>`).join("")}
+      ${plan.rows.map((r, i) => `<tr>
+        <th class="lab">${tick(`data-loan="include" data-i="${i}"`, r.include, `Include planned repayment ${i + 1}`)}</th>
+        <td>Added here</td>
+        <td><select data-loan="month" data-i="${i}" aria-label="Month of planned repayment ${i + 1}" ${ro ? "disabled" : ""}>
           <option value="">Pick a month</option>
           ${[...new Set([...(r.month ? [r.month] : []), ...open])].sort().map((k) => `<option value="${k}" ${k === r.month ? "selected" : ""}>${monthName(k)}</option>`).join("")}
         </select></td>
-        <td><input type="number" min="0" step="1000" style="width:120px" placeholder="Whole balance" data-loan="amount" data-i="${i}" aria-label="Amount of repayment ${i + 1}" value="${r.amount ?? ""}" ${ro ? "disabled" : ""}></td>
+        <td><input type="number" min="0" step="1000" style="width:120px" placeholder="All that is left" data-loan="amount" data-i="${i}" aria-label="Amount of planned repayment ${i + 1}" value="${r.amount ?? ""}" ${ro ? "disabled" : ""}></td>
         <td>${say[r.status](r)}</td>
-        <td>${ro || plan.rows.length < 2 ? "" : `<button class="btn-diag" data-loandel="${i}" aria-label="Remove repayment ${i + 1}">Remove</button>`}</td>
+        <td>${ro ? "" : `<button class="btn-diag" data-loandel="${i}" aria-label="Remove planned repayment ${i + 1}">Remove</button>`}</td>
       </tr>`).join("")}</tbody>
-    </table></div>
+    </table></div>` : `<p class="foot">No unpaid repayments are entered in Xero, so the whole balance is outstanding.</p>`}
     ${ro ? "" : `<p style="margin-top:10px"><button class="btn-diag" id="loanadd">Add a repayment</button></p>`}
-    <p class="foot">${paid.length ? `Repaid so far, from Xero: ${paid.map(([k, v]) => `${monthName(k)} ${money(v)}`).join(", ")}. ` : "Xero shows no repayments in the last twelve months. "}Xero has no future repayment dates, so the month is set here. Leave the amount blank to repay whatever is left.</p>`, stamp);
+    <p class="foot">New repayments in Xero appear here by themselves. Add one here only if it is not in Xero yet, and leave the amount blank for everything still owed.</p>`, stamp);
 }
 
 function actualsPanel() {
@@ -2537,10 +2554,9 @@ function wire() {
       touch();
     }));
 
-  // The first change turns the default row into a saved one.
   const editLoan = (change) => {
     const loan = structuredClone(loanSettings(state.assumptions));
-    change(loan.repayments);
+    change(loan.repayments, loan);
     state.assumptions.loan = loan;
     touch();
   };
@@ -2552,6 +2568,8 @@ function wire() {
       else if (field === "month") row.month = e.target.value || null;
       else row.amount = e.target.value === "" ? null : Math.max(0, Number(e.target.value) || 0);
     })));
+  document.querySelectorAll("[data-loantick]").forEach((input) =>
+    input.addEventListener("change", (e) => editLoan((_, loan) => { loan.ticked[e.target.dataset.loantick] = e.target.checked; })));
   document.querySelectorAll("[data-loandel]").forEach((b) =>
     b.addEventListener("click", () => editLoan((rows) => rows.splice(Number(b.dataset.loandel), 1))));
   el("loanadd")?.addEventListener("click", () => editLoan((rows) =>

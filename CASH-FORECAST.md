@@ -148,17 +148,24 @@ for 30 minutes. It returns season totals only, never names. Tests:
 
 ## Loan from Unearthed
 
-The panel under the cash flow table. The balance is Xero's account 705, "Loan -
-Unearthed", read with the hourly sync (`XERO_UNEARTHED_LOAN_CODE` changes the
-code). 705 is an asset account, so Pacific Discovery owing money shows in Xero as
-a negative balance.
+The panel under the cash flow table. Everything on Xero account 705, "Loan -
+Unearthed" (`XERO_UNEARTHED_LOAN_CODE` changes the code):
 
-Xero has no future repayment dates. The month and amount are set on the page, and
-a repayment is in the cash flow only while it is ticked. The rest shows as
-outstanding. Once a repayment is made and its month is locked, Xero's bank
-figures cover it and the balance falls by itself. Past repayments are read as the
-fall in the balance from one month end to the next, so borrowing and repaying in
-the same month show as the difference. Tests: `node test/cash-loan.test.mjs`.
+| | Read from | In the cash flow |
+|---|---|---|
+| Balance | Balance Sheet, plus unpaid bills posted to the loan | |
+| Repaid | Spend Money entries and paid bills with a line on 705, since the start of last fiscal year | always |
+| Upcoming | Bills awaiting payment and payments dated ahead with a line on 705 | when ticked |
+| Added on the page | typed | when ticked |
+
+New repayments appear with the hourly sync. When one is paid in the month it was
+planned for, the plan gives way to it, so it is not counted twice. Anything not
+ticked is outstanding. Money borrowed is listed but joins the cash flow only when
+its month is locked.
+
+705 is an asset account, so Pacific Discovery owing money shows in Xero as a
+negative balance. If the balance moves without a bank payment, the panel names the
+month: that is usually a journal. Tests: `node test/cash-loan.test.mjs`.
 
 ## Treasury
 

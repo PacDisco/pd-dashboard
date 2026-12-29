@@ -1,73 +1,106 @@
 /**
- * The loan from Unearthed: what is owed, and which repayments are in the cash
- * flow. Pure, shared by the engine, the page and the functions.
+ * The loan from Unearthed: what is owed, what has been repaid, and which
+ * repayments still to come are in the cash flow. Pure, shared by the engine, the
+ * page and the functions.
  *
- * WHAT COMES FROM WHERE
- * ---------------------
- * Xero holds the balance and what has been repaid. It has no future repayment
- * dates, so the month of a planned repayment is chosen on the page. A repayment
- * only reaches the cash flow when it is ticked. Everything else stays
- * outstanding.
+ * THREE KINDS OF REPAYMENT
+ * ------------------------
+ *   recorded  a bank payment in Xero. The money has gone, so it is always in the
+ *             cash flow and never needs a tick. Once its month is locked the
+ *             bank figures already hold it.
+ *   upcoming  entered in Xero but not paid: a bill awaiting payment, or a payment
+ *             dated ahead. In the cash flow only when ticked.
+ *   planned   added on the page, for what is not in Xero yet. Same rule.
+ *
+ * Everything not ticked is outstanding.
  */
 
 const cents = (n) => Math.round(n * 100) / 100;
 
-/** The settings with one unticked repayment for the whole balance as the start. */
+/** The settings. Nothing is ticked until someone ticks it. */
 export function loanSettings(assumptions) {
-  return assumptions?.loan ?? { repayments: [{ id: "r1", month: null, amount: null, include: false }] };
+  return { repayments: [], ticked: {}, ...(assumptions?.loan ?? {}) };
 }
 
-/** Repaid in each month: how far the balance fell from one month to the next. */
-export function repaidByMonth(data) {
-  const out = {};
+/**
+ * Months where the loan balance moved by something other than a bank payment: a
+ * journal, or a cost one company met for the other. Worth seeing, because the
+ * cash flow is right to ignore it and the balance is right to include it.
+ */
+export function unexplainedMoves(data) {
   const points = [...(data?.history ?? [])].sort((a, b) => a.month.localeCompare(b.month));
+  const read = new Set(data?.monthsRead ?? []);
+  const out = {};
   for (let i = 1; i < points.length; i++) {
-    const fell = points[i - 1].owed - points[i].owed;
-    if (fell > 0.5) out[points[i].month] = cents(fell);
+    const { month } = points[i];
+    if (!read.has(month)) continue;
+    const moved = points[i].owed - points[i - 1].owed;
+    const banked = (data.recorded ?? []).filter((r) => r.date.slice(0, 7) === month)
+      .reduce((s, r) => s + (r.kind === "borrowed" ? r.amount : -r.amount), 0);
+    // Exchange differences and rounding are not worth a line.
+    if (Math.abs(moved - banked) > Math.max(5, Math.abs(moved) * 0.03)) out[month] = cents(moved - banked);
   }
   return out;
 }
 
 /**
- * Work out every planned repayment.
+ * Put every repayment in its month.
  *
- * A repayment already made after the last locked month is in Xero's loan balance
- * but not in the bank balance the forecast starts from. So those amounts are
- * added back before planned repayments are taken off: a ticked repayment stays
- * in the month it is paid and is never counted twice.
- *
- * @returns {{ owed, base, included, outstanding, byMonth, rows }}
- *   owed         Xero's balance now
- *   outstanding  what is still owed after every ticked repayment
- *   rows         each repayment with `counted` and a `status`:
- *                ok | unticked | no-month | locked | passed | nothing-left | capped
+ * @param settings loanSettings(assumptions)
+ * @param data { owed, billed, recorded: [{id, date, amount, kind}], upcoming: [{id, date, amount, source}] }
+ *   owed    the loan account's balance
+ *   billed  unpaid bills already posted to the loan. Entering the bill took them
+ *           off the account, but nobody has been paid, so they are still owed.
  */
-export function planRepayments(loan, data, { closedThrough = null, thisMonth }) {
-  const owed = Math.max(0, Number(data?.owed) || 0);
-  const repaid = repaidByMonth(data);
+export function planRepayments(settings, data, { closedThrough = null, thisMonth }) {
   const isOpen = (m) => !closedThrough || m > closedThrough;
-  const base = cents(owed + Object.entries(repaid)
-    .filter(([m]) => isOpen(m) && m <= thisMonth).reduce((s, [, v]) => s + v, 0));
-
-  const rows = (loan?.repayments ?? []).map((r) => ({ ...r, counted: 0,
-    status: !r.include ? "unticked" : !r.month ? "no-month" : !isOpen(r.month) ? "locked" : "ok" }));
+  // The first month a repayment can still be made in.
+  let first = thisMonth;
+  if (closedThrough && closedThrough >= thisMonth) {
+    const [y, m] = closedThrough.split("-").map(Number);
+    first = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+  }
+  const owed = cents(Math.max(0, (Number(data?.owed) || 0) + (Number(data?.billed) || 0)));
   const byMonth = {};
-  let left = base;
+  const put = (m, v) => { if (v > 0) byMonth[m] = cents((byMonth[m] ?? 0) + v); };
+
+  const recorded = (data?.recorded ?? []).map((r) => {
+    const month = r.date.slice(0, 7);
+    const counts = r.kind === "repaid" && isOpen(month) && month <= thisMonth;
+    if (counts) put(month, r.amount);
+    return { ...r, month, status: r.kind === "borrowed" ? "borrowed" : counts ? "counted" : "banked" };
+  }).sort((a, b) => b.date.localeCompare(a.date));
+
+  let left = owed;
   const take = (r, want) => {
-    // A month that has passed holds only what Xero shows was really repaid.
-    const most = r.month < thisMonth ? Math.min(want, Math.max(0, (repaid[r.month] ?? 0) - (byMonth[r.month] ?? 0))) : want;
-    r.counted = cents(Math.min(most, left));
+    r.counted = cents(Math.min(want, left));
     left = cents(left - r.counted);
-    if (r.counted > 0) byMonth[r.month] = cents((byMonth[r.month] ?? 0) + r.counted);
-    if (r.month < thisMonth && r.counted < want) r.status = "passed";
-    else if (r.counted <= 0) r.status = "nothing-left";
-    else if (r.counted < want) r.status = "capped";
+    put(r.month, r.counted);
+    r.status = r.counted <= 0 ? "nothing-left" : r.counted < want ? "capped" : "ok";
   };
+
+  // A bill past its date and still unpaid is due now, not in a month gone by.
+  const upcoming = (data?.upcoming ?? []).map((u) => {
+    const due = u.date.slice(0, 7);
+    return { ...u, month: due < first ? first : due, overdue: due < first, include: Boolean(settings.ticked?.[u.id]), counted: 0, status: "unticked" };
+  }).sort((a, b) => a.date.localeCompare(b.date));
+  for (const u of upcoming) if (u.include) take(u, u.amount);
+
+  const rows = (settings.repayments ?? []).map((r) => ({ ...r, counted: 0,
+    status: !r.include ? "unticked" : !r.month ? "no-month" : r.month < first ? "passed" : "ok" }));
+  // A repayment paid this month now shows as recorded. The plan it came from
+  // gives way by that amount, or the same money would go out twice.
+  let paidNow = recorded.filter((r) => r.status === "counted" && r.month === first).reduce((s, r) => s + r.amount, 0);
   const live = rows.filter((r) => r.status === "ok").sort((a, b) => a.month.localeCompare(b.month));
-  // Fixed amounts first; a blank amount means "whatever is left".
-  for (const r of live) if (r.amount !== null && r.amount !== undefined) take(r, r.amount);
+  for (const r of live) if (r.amount !== null && r.amount !== undefined) {
+    const done = r.month === first ? Math.min(paidNow, r.amount) : 0;
+    paidNow -= done;
+    if (done >= r.amount) r.status = "paid";
+    else take(r, r.amount - done);
+  }
+  // Blank means whatever the others leave.
   for (const r of live) if (r.amount === null || r.amount === undefined) take(r, left);
 
-  const included = cents(base - left);
-  return { owed, base, included, outstanding: left, byMonth, rows, repaid };
+  return { owed, included: cents(owed - left), outstanding: left, byMonth, recorded, upcoming, rows,
+    unexplained: unexplainedMoves(data) };
 }

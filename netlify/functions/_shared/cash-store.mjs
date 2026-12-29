@@ -406,6 +406,9 @@ export function validateAssumptions(input) {
 
   if (input.loan != null) {
     const list = input.loan.repayments;
+    if (input.loan.ticked != null && (typeof input.loan.ticked !== "object" || Object.values(input.loan.ticked).some((v) => typeof v !== "boolean"))) {
+      return { ok: false, error: "loan.ticked must be true or false for each repayment" };
+    }
     if (!Array.isArray(list) || list.length > 60) return { ok: false, error: "loan.repayments must be a list" };
     for (const r of list) {
       if (typeof r?.include !== "boolean" || (r.month !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(r.month ?? ""))) {

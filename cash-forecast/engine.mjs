@@ -351,7 +351,7 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             overheads: 0,
             capital: 0,
             tax: 0,
-            // Ticked repayments of the Unearthed loan, NZD.
+            // Unearthed loan: repayments made, and ticked ones to come. NZD.
             loanRepaid: 0,
             cashOut: 0,
             net: 0,

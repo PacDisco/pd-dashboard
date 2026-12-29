@@ -1,6 +1,6 @@
 // test/cash-loan.test.mjs
 //
-// The Unearthed loan: in the cash flow only when ticked, outstanding otherwise.
+// The Unearthed loan. Repayments made always count; ones to come only when ticked.
 // Run: node test/cash-loan.test.mjs
 
 import assert from "node:assert/strict";
@@ -8,86 +8,121 @@ import { loanSettings, planRepayments } from "../cash-forecast/loans.mjs";
 import { buildForecast } from "../cash-forecast/engine.mjs";
 import { defaultAssumptions } from "../cash-forecast/model.mjs";
 import { fiscalYearReport } from "../cash-forecast/report.mjs";
-import { accountBalances, fetchLoan } from "../netlify/functions/_shared/cash-loan.mjs";
+import { accountBalances, fetchLoan, loanMovements } from "../netlify/functions/_shared/cash-loan.mjs";
 import { validateAssumptions } from "../netlify/functions/_shared/cash-store.mjs";
 
 const test = async (name, fn) => { await fn(); console.log(`✓ ${name}`); };
 const when = { closedThrough: "2026-11", thisMonth: "2026-12" };
-const DATA = { owed: 65_000, history: [{ month: "2026-11", owed: 65_000 }, { month: "2026-12", owed: 65_000 }] };
+const paid = (date, amount, kind = "repaid") => ({ id: date, date, amount, kind });
+const bill = (id, date, amount) => ({ id, date, amount, source: "bill" });
+const DATA = { owed: 45_000, billed: 0, recorded: [paid("2026-10-05", 75_000, "borrowed"), paid("2026-11-12", 10_000), paid("2026-12-15", 20_000)], upcoming: [], history: [] };
 const r = (month, amount, include = true) => ({ id: month + amount, month, amount, include });
-const plan = (rows, data = DATA, w = when) => planRepayments({ repayments: rows }, data, w);
-
-const forecast = (rows, data = DATA) => buildForecast({ ...defaultAssumptions(2026), loan: rows && { repayments: rows }, loanData: data },
+const plan = (rows, data = DATA, w = when, ticked = {}) => planRepayments({ repayments: rows, ticked }, data, w);
+const forecast = (loan, data = DATA) => buildForecast({ ...defaultAssumptions(2026), actualsThroughMonth: "2026-11", loan: loanSettings({ loan }), loanData: data },
   {}, { today: new Date("2026-12-30T00:00:00Z") });
 const at = (f, k) => f.months.find((m) => m.key === k);
 
-await test("nothing is in the cash flow until it is ticked", () => {
-  const p = planRepayments(loanSettings({}), DATA, when);
-  assert.equal(p.included, 0);
-  assert.equal(p.outstanding, 65_000);
-  assert.equal(plan([r("2027-02", 20_000, false)]).outstanding, 65_000);
-  assert.equal(at(forecast([r("2027-02", 20_000, false)]), "2027-02").cashOut, 0);
+await test("a repayment already in Xero is in the cash flow without a tick", () => {
+  const f = forecast(undefined);
+  assert.equal(at(f, "2026-12").loanRepaid, 20_000);
+  assert.equal(at(f, "2026-12").cashOut, 20_000);
+  assert.equal(f.loan.outstanding, 45_000, "and what is left is outstanding");
 });
 
-await test("a ticked repayment leaves the NZD account in its month and every month after", () => {
-  const off = forecast([r("2027-02", 20_000, false)]), on = forecast([r("2027-02", 20_000)]);
-  assert.equal(at(on, "2027-02").cashOut, 20_000);
-  for (const [k, d] of [["2027-01", 0], ["2027-02", 20_000], ["2027-03", 20_000]]) {
+await test("one in a locked month is left to the bank figures", () => {
+  const p = plan([]);
+  assert.deepEqual(p.byMonth, { "2026-12": 20_000 });
+  assert.deepEqual(p.recorded.map((x) => x.status), ["counted", "banked", "borrowed"]);
+});
+
+await test("a new repayment is picked up with no change to the settings", () => {
+  const next = { ...DATA, owed: 30_000, recorded: [...DATA.recorded, paid("2027-01-14", 15_000)] };
+  const p = plan([], next, { closedThrough: "2026-11", thisMonth: "2027-01" });
+  assert.deepEqual(p.byMonth, { "2026-12": 20_000, "2027-01": 15_000 });
+  assert.equal(p.outstanding, 30_000);
+});
+
+await test("an unpaid bill in Xero is outstanding until it is ticked", () => {
+  // Posting the bill took 15,000 off the loan account; it is still owed.
+  const data = { ...DATA, owed: 30_000, billed: 15_000, upcoming: [bill("b1", "2027-02-20", 15_000)] };
+  const off = plan([], data);
+  assert.deepEqual([off.owed, off.included, off.outstanding], [45_000, 0, 45_000]);
+  const on = plan([], data, when, { b1: true });
+  assert.equal(on.byMonth["2027-02"], 15_000);
+  assert.equal(on.outstanding, 30_000);
+});
+
+await test("an overdue bill is due now, not in a month that has gone", () => {
+  const p = plan([], { ...DATA, upcoming: [bill("b1", "2026-10-20", 5_000)] }, when, { b1: true });
+  assert.equal(p.upcoming[0].month, "2026-12");
+  assert.equal(p.byMonth["2026-12"], 25_000);
+});
+
+await test("a planned repayment gives way once Xero shows it paid", () => {
+  const full = plan([r("2026-12", 20_000)]);
+  assert.equal(full.byMonth["2026-12"], 20_000, "not 40,000");
+  assert.equal(full.rows[0].status, "paid");
+  assert.equal(plan([r("2026-12", 30_000)]).byMonth["2026-12"], 30_000, "part paid: only the rest is added");
+});
+
+await test("a ticked plan leaves the NZD account from its month on; unticked does not", () => {
+  const off = forecast({ repayments: [r("2027-02", 25_000, false)] }), on = forecast({ repayments: [r("2027-02", 25_000)] });
+  for (const [k, d] of [["2027-01", 0], ["2027-02", 25_000], ["2027-03", 25_000]]) {
     assert.equal(at(off, k).baseClosing - at(on, k).baseClosing, d, k);
   }
-  assert.equal(on.loan.outstanding, 45_000);
+  assert.equal(off.loan.outstanding, 45_000);
+  assert.equal(on.loan.outstanding, 20_000);
 });
 
-await test("a blank amount repays whatever the others leave", () => {
-  const p = plan([r("2027-01", null), r("2027-03", 25_000)]);
-  assert.deepEqual(p.byMonth, { "2027-03": 25_000, "2027-01": 40_000 });
-  assert.equal(p.outstanding, 0);
-});
-
-await test("repayments never add to more than is owed", () => {
-  const p = plan([r("2027-01", 50_000), r("2027-02", 50_000), r("2027-03", 10)]);
-  assert.equal(p.included, 65_000);
+await test("blank repays what is left, and nothing goes past what is owed", () => {
+  assert.deepEqual(plan([r("2027-01", null), r("2027-03", 25_000)]).byMonth, { "2026-12": 20_000, "2027-03": 25_000, "2027-01": 20_000 });
+  const p = plan([r("2027-01", 40_000), r("2027-02", 40_000), r("2027-03", 10)]);
+  assert.equal(p.included, 45_000);
   assert.deepEqual(p.rows.map((x) => x.status), ["ok", "capped", "nothing-left"]);
 });
 
-await test("a repayment made this month is still counted once", () => {
-  // 20,000 paid in December: Xero's loan is down to 45,000, but the bank balance
-  // the forecast starts from is November's, so the cash still has to leave.
-  const data = { owed: 45_000, history: [{ month: "2026-11", owed: 65_000 }, { month: "2026-12", owed: 45_000 }] };
-  const p = plan([r("2026-12", 20_000), r("2027-02", null)], data);
-  assert.deepEqual(p.byMonth, { "2026-12": 20_000, "2027-02": 45_000 });
-  assert.equal(p.outstanding, 0);
-});
-
-await test("once its month is locked a repayment drops out", () => {
-  const data = { owed: 45_000, history: [{ month: "2026-11", owed: 65_000 }, { month: "2026-12", owed: 45_000 }, { month: "2027-01", owed: 45_000 }] };
-  const p = plan([r("2026-12", 20_000)], data, { closedThrough: "2026-12", thisMonth: "2027-01" });
-  assert.equal(p.included, 0);
-  assert.equal(p.outstanding, 45_000);
-  assert.equal(p.rows[0].status, "locked");
-});
-
-await test("a repayment missed in a month that has passed goes back to outstanding", () => {
-  const data = { owed: 65_000, history: [...DATA.history, { month: "2027-01", owed: 65_000 }] };
-  const p = plan([r("2026-12", 20_000)], data, { closedThrough: "2026-11", thisMonth: "2027-01" });
+await test("a plan whose month has passed goes back to outstanding", () => {
+  const p = plan([r("2026-12", 20_000)], { ...DATA, recorded: [] }, { closedThrough: "2026-11", thisMonth: "2027-01" });
   assert.equal(p.rows[0].status, "passed");
-  assert.equal(p.outstanding, 65_000);
+  assert.equal(p.outstanding, 45_000);
+});
+
+await test("a balance change with no bank payment is named, and only for months read", () => {
+  const history = [{ month: "2026-10", owed: 75_000 }, { month: "2026-11", owed: 60_000 }, { month: "2026-12", owed: 45_000 }];
+  assert.deepEqual(plan([], { ...DATA, history, monthsRead: ["2026-11"] }).unexplained, { "2026-11": -5_000 });
+  assert.deepEqual(plan([], { ...DATA, history, monthsRead: [] }).unexplained, {});
 });
 
 await test("no balance from Xero means no loan figures, not a zero", () => {
-  assert.equal(forecast([r("2027-02", 20_000)], null).loan, null);
-  assert.equal(forecast([r("2027-02", 20_000)], { owed: null, error: "403" }).loan, null);
+  assert.equal(forecast(undefined, null).loan, null);
+  assert.equal(forecast(undefined, { owed: null, error: "403" }).loan, null);
 });
 
 await test("the PDF gets the row only when there is a repayment", () => {
   const has = (f) => fiscalYearReport(f, 2026, {}).rows.some((x) => x.label === "Unearthed loan repaid");
-  assert.equal(has(forecast([r("2027-02", 20_000)])), true);
-  assert.equal(has(forecast([r("2027-02", 20_000, false)])), false);
+  assert.equal(has(forecast(undefined)), true);
+  assert.equal(has(forecast(undefined, { ...DATA, recorded: [] })), false);
+});
+
+const line = (AccountCode, LineAmount) => ({ AccountCode, LineAmount });
+await test("repayments are found in bank payments and paid bills, by account", () => {
+  const got = loanMovements({ code: "705", resolve: () => ({ currency: "NZD" }), rate: (c) => (c === "USD" ? 1.7 : null),
+    bankTransactions: [
+      { BankTransactionID: "a", Type: "SPEND", DateString: "2026-12-15T00:00:00", Total: 1_000, LineItems: [line("705", 600), line("400", 400)] },
+      { BankTransactionID: "b", Type: "RECEIVE", Date: "/Date(1791158400000+0000)/", Total: 100, CurrencyCode: "USD", LineItems: [line("705", 100)] },
+      { BankTransactionID: "c", Type: "SPEND-TRANSFER", DateString: "2026-12-15", Total: 9, LineItems: [line("705", 9)] },
+      { BankTransactionID: "d", Type: "SPEND", DateString: "2026-12-15", Total: 9, LineItems: [line("285", 9)] },
+      { BankTransactionID: "e", Type: "SPEND", DateString: "2026-12-15", Total: 9, CurrencyCode: "AUD", LineItems: [line("705", 9)] }],
+    payments: [{ PaymentID: "p", PaymentType: "ACCPAYPAYMENT", Date: "2026-12-20", Amount: 500, Invoice: { InvoiceID: "i" } },
+      { PaymentID: "q", PaymentType: "ACCRECPAYMENT", Date: "2026-12-20", Amount: 500, Invoice: { InvoiceID: "i" } }],
+    invoicesById: new Map([["i", { LineItems: [line("705", 500)] }]]) });
+  assert.deepEqual(got.map((x) => [x.id, x.kind, x.date, x.amount]), [["a", "repaid", "2026-12-15", 600], ["b", "borrowed", "2026-10-05", 170],
+    ["e", "repaid", "2026-12-15", 9], ["p", "repaid", "2026-12-20", 500]]);
+  assert.equal(got[2].unconverted, "AUD");
 });
 
 const sheet = (columns, values, id = "acc") => ({ Reports: [{ Rows: [
   { RowType: "Header", Cells: [{ Value: "" }, ...columns.map((c) => ({ Value: c }))] },
-  { RowType: "Section", Title: "Assets", Rows: [] },
   { RowType: "Section", Title: "Fixed Assets", Rows: [
     { RowType: "Row", Cells: ["Loan - Unearthed", ...values].map((v) => ({ Value: v, Attributes: [{ Id: "account", Value: id }] })) }] },
 ] }] });
@@ -98,31 +133,34 @@ await test("balances are read by account id, a missing row is zero and a bad rep
   assert.equal(accountBalances({}, "acc"), null);
 });
 
-await test("a negative asset balance is money owed, with each month in the right place", async () => {
+await test("the balance, each month and unpaid bills are read from Xero", async () => {
   const real = globalThis.fetch;
-  const asked = [];
   globalThis.fetch = async (url) => {
-    asked.push(url);
-    const body = url.pathname.endsWith("/Accounts")
-      ? { Accounts: [{ Code: "705", AccountID: "acc", Name: "Loan - Unearthed", Class: "ASSET" }] }
-      : url.searchParams.get("periods") ? sheet(["30 Nov", "31 Oct"], ["-65000", "-30000"]) : sheet(["30 Dec"], ["-45000"]);
+    const p = url.pathname, q = url.searchParams;
+    const body = p.endsWith("/Accounts") ? { Accounts: [{ Code: "705", AccountID: "acc", Name: "Loan - Unearthed", Class: "ASSET" }] }
+      : p.endsWith("/Invoices") ? { Invoices: [
+        { InvoiceID: "due", DateString: "2026-12-01", DueDateString: "2027-02-20", AmountDue: 15_000, LineItems: [line("705", 15_000)] },
+        { InvoiceID: "usd", DateString: "2027-01-05", DueDateString: "2027-03-01", AmountDue: 500, CurrencyCode: "USD", CurrencyRate: 0.5, LineItems: [line("705", 500)] },
+        { InvoiceID: "other", DateString: "2026-12-01", DueDateString: "2027-02-20", AmountDue: 99, LineItems: [line("285", 99)] }] }
+      : p.endsWith("/BankTransactions") ? { BankTransactions: [{ BankTransactionID: "ahead", Type: "SPEND", DateString: "2027-01-31", Total: 700, LineItems: [line("705", 700)] }] }
+      : q.get("periods") ? sheet(["30 Nov", "31 Oct"], ["-65000", "-75000"]) : sheet(["30 Dec"], ["-30000"]);
     return { ok: true, status: 200, json: async () => body };
   };
   try {
     const loan = await fetchLoan("t", "tenant", new Date("2026-12-30T00:00:00Z"));
-    assert.equal(loan.owed, 45_000);
-    assert.deepEqual(loan.history, [{ month: "2026-10", owed: 30_000 }, { month: "2026-11", owed: 65_000 }, { month: "2026-12", owed: 45_000 }]);
-    assert.equal(asked.find((u) => u.searchParams.get("periods")).searchParams.get("date"), "2026-11-30");
-    assert.equal(planRepayments({ repayments: [] }, loan, when).repaid["2026-12"], 20_000);
+    assert.equal(loan.owed, 30_000);
+    assert.equal(loan.billed, 15_000, "only the bill already dated");
+    assert.deepEqual(loan.upcoming.map((u) => [u.id, u.date, u.amount]), [["due", "2027-02-20", 15_000], ["usd", "2027-03-01", 1_000], ["ahead", "2027-01-31", 700]]);
+    assert.deepEqual(loan.history.map((h) => [h.month, h.owed]), [["2026-10", 75_000], ["2026-11", 65_000], ["2026-12", 30_000]]);
   } finally { globalThis.fetch = real; }
 });
 
-await test("saved repayments are checked", () => {
-  const ok = (rows) => validateAssumptions({ ...defaultAssumptions(2026), loan: { repayments: rows } }).ok;
-  assert.equal(ok([r("2027-02", null)]), true);
-  assert.equal(ok([r(null, 5, false)]), true);
-  assert.equal(ok([r("2027-13", 5)]), false);
-  assert.equal(ok([r("2027-02", -5)]), false);
+await test("saved settings are checked", () => {
+  const ok = (loan) => validateAssumptions({ ...defaultAssumptions(2026), loan }).ok;
+  assert.equal(ok({ repayments: [r("2027-02", null)], ticked: { b1: true } }), true);
+  assert.equal(ok({ repayments: [r("2027-13", 5)] }), false);
+  assert.equal(ok({ repayments: [r("2027-02", -5)] }), false);
+  assert.equal(ok({ repayments: [], ticked: { b1: "yes" } }), false);
 });
 
 console.log("\nAll loan tests passed.");

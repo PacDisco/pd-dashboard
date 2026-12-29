@@ -38,6 +38,7 @@
 import { xeroGet } from "./cash-xero.mjs";
 import { costSignals } from "./cash-costs.mjs";
 import { fetchInvoicesByIds } from "./cash-receipts.mjs";
+import { loanMovements } from "./cash-loan.mjs";
 
 /** Bumped when a change here would alter a month already fetched and stored. */
 export const BANKTX_PARSER_VERSION = 1;
@@ -511,8 +512,9 @@ export default {
  *
  * History:
  *   1  first version.
+ *   3  loan: each payment to or from Unearthed on the loan account.
  */
-export const TX_PARSER_VERSION = 2;
+export const TX_PARSER_VERSION = 3;
 
 /**
  * The rate Xero used, implied by the two views of the same month.
@@ -691,6 +693,12 @@ export async function fetchMonthTransactions(accessToken, tenantId, key, account
     // with the coverage of each. This is what a measured cost curve is built
     // from — and the coverage is what says whether it can be.
     costs,
+    // Null when the bills could not be read: a repayment paid through one would
+    // be missing, and an empty list would say there was none.
+    loan: billIds.length && !billsFetched ? null : loanMovements({
+      bankTransactions, payments, invoicesById, resolve: (ref) => accounts.resolve(ref),
+      rate: (cur) => (rates[cur]?.rate && !rates[cur].thin ? rates[cur].rate : null),
+    }),
     billsFetched,
     billsReferenced: new Set(billIds).size,
     counts: s.counts,
@@ -708,6 +716,8 @@ export async function fetchMonthTransactions(accessToken, tenantId, key, account
 /** Is a stored transaction month still one this code would produce? */
 export function isTxRecordCurrent(record, version = TX_PARSER_VERSION) {
   if (!record) return false;
+  // The bills could not be read, so repayments may be missing: try again.
+  if (record.loan === null) return false;
   const stored = Number(record.parserVersion ?? 0);
   return Number.isFinite(stored) && stored >= version;
 }
