@@ -5,9 +5,9 @@
  *
  * THREE KINDS OF REPAYMENT
  * ------------------------
- *   recorded  a bank payment in Xero. The money has gone, so it is always in the
- *             cash flow and never needs a tick. Once its month is locked the
- *             bank figures already hold it.
+ *   recorded  a bank payment in Xero, either way. The money has moved, so it is
+ *             always in the cash flow and never needs a tick. Once its month is
+ *             locked the bank figures already hold it.
  *   upcoming  entered in Xero but not paid: a bill awaiting payment, or a payment
  *             dated ahead. In the cash flow only when ticked.
  *   planned   added on the page, for what is not in Xero yet. Same rule.
@@ -62,13 +62,15 @@ export function planRepayments(settings, data, { closedThrough = null, thisMonth
   }
   const owed = cents(Math.max(0, (Number(data?.owed) || 0) + (Number(data?.billed) || 0)));
   const byMonth = {};
+  const received = {};
   const put = (m, v) => { if (v > 0) byMonth[m] = cents((byMonth[m] ?? 0) + v); };
 
   const recorded = (data?.recorded ?? []).map((r) => {
     const month = r.date.slice(0, 7);
-    const counts = r.kind === "repaid" && isOpen(month) && month <= thisMonth;
-    if (counts) put(month, r.amount);
-    return { ...r, month, status: r.kind === "borrowed" ? "borrowed" : counts ? "counted" : "banked" };
+    const counts = isOpen(month) && month <= thisMonth;
+    if (counts && r.kind === "borrowed") received[month] = cents((received[month] ?? 0) + r.amount);
+    else if (counts) put(month, r.amount);
+    return { ...r, month, status: counts ? "counted" : "banked" };
   }).sort((a, b) => b.date.localeCompare(a.date));
 
   let left = owed;
@@ -90,7 +92,7 @@ export function planRepayments(settings, data, { closedThrough = null, thisMonth
     status: !r.include ? "unticked" : !r.month ? "no-month" : r.month < first ? "passed" : "ok" }));
   // A repayment paid this month now shows as recorded. The plan it came from
   // gives way by that amount, or the same money would go out twice.
-  let paidNow = recorded.filter((r) => r.status === "counted" && r.month === first).reduce((s, r) => s + r.amount, 0);
+  let paidNow = recorded.filter((r) => r.status === "counted" && r.kind === "repaid" && r.month === first).reduce((s, r) => s + r.amount, 0);
   const live = rows.filter((r) => r.status === "ok").sort((a, b) => a.month.localeCompare(b.month));
   for (const r of live) if (r.amount !== null && r.amount !== undefined) {
     const done = r.month === first ? Math.min(paidNow, r.amount) : 0;
@@ -101,6 +103,6 @@ export function planRepayments(settings, data, { closedThrough = null, thisMonth
   // Blank means whatever the others leave.
   for (const r of live) if (r.amount === null || r.amount === undefined) take(r, left);
 
-  return { owed, included: cents(owed - left), outstanding: left, byMonth, recorded, upcoming, rows,
+  return { owed, included: cents(owed - left), outstanding: left, byMonth, received, recorded, upcoming, rows,
     unexplained: unexplainedMoves(data) };
 }

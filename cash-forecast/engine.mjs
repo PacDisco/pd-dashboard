@@ -353,6 +353,8 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
             tax: 0,
             // Unearthed loan: repayments made, and ticked ones to come. NZD.
             loanRepaid: 0,
+            // Borrowed from Unearthed in months not locked yet, NZD.
+            loanReceived: 0,
             cashOut: 0,
             net: 0,
             fxOpening: 0, fxIn: 0, fxOut: 0, fxConverted: 0, fxClosing: 0,
@@ -766,7 +768,12 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
         ? planRepayments(assumptions.loan, assumptions.loanData, {
             closedThrough: assumptions.actualsThroughMonth || null, thisMonth: nowKey })
         : null;
-    if (loan) for (const m of months) m.loanRepaid = loan.byMonth[m.key] ?? 0;
+    if (loan) for (const m of months) {
+        m.loanRepaid = loan.byMonth[m.key] ?? 0;
+        m.loanReceived = loan.received[m.key] ?? 0;
+        // Straight into the NZD account: it is already New Zealand dollars.
+        m.baseIn += m.loanReceived;
+    }
     /* ---- roll forward: two accounts, converting only when NZD runs short ---- */
     const baseCur = assumptions.baseCurrency;
     const fxCur = assumptions.settlementCurrency;
@@ -784,7 +791,7 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
     const isClosed = (key) => Boolean(actualsThrough) && key <= actualsThrough;
 
     for (const row of months) {
-        row.cashIn = row.depositsIn + row.balancesIn + row.revenueIn;
+        row.cashIn = row.depositsIn + row.balancesIn + row.revenueIn + row.loanReceived;
         row.cashOut = row.programCostsOut + row.overheads + row.capital + row.tax + row.loanRepaid;
         row.net = row.cashIn - row.cashOut;
         // All outflows are settled in base. Program costs already converted above.

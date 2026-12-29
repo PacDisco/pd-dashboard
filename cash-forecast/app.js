@@ -574,12 +574,13 @@ function forecastView(f) {
       ? [["Revenue in", (m) => m.revenueIn, "", false]]
       : [["Deposits in", (m) => m.depositsIn, "", false],
          ["Balances in", (m) => m.balancesIn, "", false]]),
+    ...(f.months.some((m) => m.loanReceived) ? [["Borrowed from Unearthed", (m) => m.loanReceived, "", false]] : []),
     ["Cash in", (m) => m.cashIn, "strong", true],
     ["Program costs", (m) => -m.programCostsOut, "", false],
     ["Overheads", (m) => -m.overheads, "", false],
     ["Capital", (m) => -m.capital, "", false],
     ["Tax", (m) => -m.tax, "", false],
-    ...(f.months.some((m) => m.loanRepaid) ? [["Unearthed loan repaid", (m) => -m.loanRepaid, "", false]] : []),
+    ...(f.months.some((m) => m.loanRepaid) ? [["Paid back to Unearthed", (m) => -m.loanRepaid, "", false]] : []),
     ["Cash out", (m) => -m.cashOut, "strong", true],
     ["Net movement", (m) => m.net, "strong", true],
   ];
@@ -728,8 +729,7 @@ function loanPanel(f) {
     unticked: () => "Outstanding", "no-month": () => "Pick a month", passed: () => "Month has passed. Pick a later one",
     ok: (r) => `${money(r.counted)} in the cash flow`, capped: (r) => `${money(r.counted)} in the cash flow, which is all that is left`,
     "nothing-left": () => "Nothing left to repay", paid: () => "Paid. Listed above from Xero",
-    counted: () => "Paid, in the cash flow", banked: () => "Paid, in the locked bank figures",
-    borrowed: () => "Borrowed. In the cash flow once its month is locked",
+    counted: () => "In the cash flow", banked: () => "In the locked bank figures",
   };
   const tick = (attrs, on, label) => `<input type="checkbox" ${attrs} aria-label="${label}" ${on ? "checked" : ""} ${ro ? "disabled" : ""}>`;
   const missing = d.monthsMissing ?? [];
@@ -742,10 +742,11 @@ function loanPanel(f) {
     </tbody></table></div>
     <h3 style="margin-top:18px">In Xero already</h3>
     ${plan.recorded.length ? `<div class="scroll" style="max-width:900px;max-height:320px;overflow:auto"><table class="cftable">
-      <thead><tr><th class="lab">Date</th><th>Repaid</th><th>Borrowed</th><th>Status</th></tr></thead>
+      <thead><tr><th class="lab">Date</th><th>Paid out</th><th>Received</th><th>Status</th></tr></thead>
       <tbody>${plan.recorded.map((r) => `<tr><th class="lab">${date(r.date)}</th><td>${r.kind === "repaid" ? money(r.amount) : ""}</td><td>${r.kind === "borrowed" ? money(r.amount) : ""}</td><td>${
-        r.unconverted ? `In ${escapeHtml(r.unconverted)}, no exchange rate for the month` : r.status === "borrowed" && !open.includes(r.month) ? "Borrowed, in the locked bank figures" : say[r.status](r)}</td></tr>`).join("")}</tbody>
+        r.unconverted ? `In ${escapeHtml(r.unconverted)}, no exchange rate for the month` : say[r.status](r)}</td></tr>`).join("")}</tbody>
     </table></div>` : `<p class="foot">${missing.length ? "None found yet." : "Xero has no bank payments on this loan since the start of last financial year."}</p>`}
+    <p class="foot">Everything on the loan account is listed, so this includes costs paid for Unearthed and card refunds as well as transfers.</p>
     ${missing.length ? `<p class="foot"><b>${missing.length} month${missing.length === 1 ? " has" : "s have"} not been checked for repayments yet</b> (${missing.map(monthName).join(", ")}). They fill in with the hourly sync.</p>` : ""}
     ${moves.length ? `<p class="foot">The balance also changed without a bank payment, usually a journal: ${moves.map(([k, v]) => `${monthName(k)} ${v > 0 ? "up" : "down"} ${money(Math.abs(v))}`).join(", ")}. No cash moved, so these are not in the cash flow.</p>` : ""}
     <h3 style="margin-top:18px">Still to come</h3>

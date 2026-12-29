@@ -32,7 +32,18 @@ await test("a repayment already in Xero is in the cash flow without a tick", () 
 await test("one in a locked month is left to the bank figures", () => {
   const p = plan([]);
   assert.deepEqual(p.byMonth, { "2026-12": 20_000 });
-  assert.deepEqual(p.recorded.map((x) => x.status), ["counted", "banked", "borrowed"]);
+  assert.deepEqual(p.recorded.map((x) => x.status), ["counted", "banked", "banked"]);
+});
+
+await test("money borrowed in a month not locked yet is cash in, once", () => {
+  // 21 December 2026: 24,769 came in and was missing from the forecast.
+  const data = { ...DATA, recorded: [...DATA.recorded, paid("2026-12-21", 24_769, "borrowed")] };
+  const f = forecast(undefined, data), before = forecast(undefined);
+  assert.equal(at(f, "2026-12").loanReceived, 24_769);
+  for (const k of ["2026-12", "2027-03"]) assert.equal(at(f, k).baseClosing - at(before, k).baseClosing, 24_769, k);
+  assert.equal(at(f, "2026-12").loanRepaid, 20_000, "and it does not offset repayments");
+  assert.equal(at(f, "2026-10").loanReceived, 0, "October is locked");
+  assert.equal(at(f, "2027-02").deferredRevenueBalance, at(before, "2027-02").deferredRevenueBalance, "it is not income");
 });
 
 await test("a new repayment is picked up with no change to the settings", () => {
@@ -99,7 +110,7 @@ await test("no balance from Xero means no loan figures, not a zero", () => {
 });
 
 await test("the PDF gets the row only when there is a repayment", () => {
-  const has = (f) => fiscalYearReport(f, 2026, {}).rows.some((x) => x.label === "Unearthed loan repaid");
+  const has = (f) => fiscalYearReport(f, 2026, {}).rows.some((x) => x.label === "Paid back to Unearthed");
   assert.equal(has(forecast(undefined)), true);
   assert.equal(has(forecast(undefined, { ...DATA, recorded: [] })), false);
 });

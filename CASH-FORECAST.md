@@ -154,14 +154,13 @@ Unearthed" (`XERO_UNEARTHED_LOAN_CODE` changes the code):
 | | Read from | In the cash flow |
 |---|---|---|
 | Balance | Balance Sheet, plus unpaid bills posted to the loan | |
-| Repaid | Spend Money entries and paid bills with a line on 705, since the start of last fiscal year | always |
+| Paid out and received | Spend and Receive Money entries and paid bills with a line on 705, since the start of last fiscal year | always |
 | Upcoming | Bills awaiting payment and payments dated ahead with a line on 705 | when ticked |
 | Added on the page | typed | when ticked |
 
 New repayments appear with the hourly sync. When one is paid in the month it was
 planned for, the plan gives way to it, so it is not counted twice. Anything not
-ticked is outstanding. Money borrowed is listed but joins the cash flow only when
-its month is locked.
+ticked is outstanding. Paid out includes costs met for Unearthed, not only transfers.
 
 705 is an asset account, so Pacific Discovery owing money shows in Xero as a
 negative balance. If the balance moves without a bank payment, the panel names the
