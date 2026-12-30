@@ -230,7 +230,8 @@ The PDF is three pages, A4 landscape:
    the basis of preparation. The model's warnings stay on the dashboard.
 
 It exports **what the page is showing**. With unsaved edits that is the live
-preview, so the file is stamped DRAFT in its name, header and footer.
+preview, so the file is stamped DRAFT in its name, header and footer. With a stress test on
+it is stamped STRESS TEST the same way, and says what was changed and that costs were not.
 
 Every figure comes from that year's own twelve months, not `forecast.totals`,
 which only ever describes the model's first year. `test/cash-report.test.mjs`

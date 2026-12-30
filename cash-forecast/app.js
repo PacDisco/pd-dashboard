@@ -396,6 +396,23 @@ const RATE_LABELS = {
   current: "spot", manual: "pinned",
 };
 
+/** The stress test in force, in words, or "" when there is none. */
+function stressText() {
+  const by = {};
+  for (const [season, v] of Object.entries(state.incomeAdj || {})) if (Number(v)) (by[Number(v)] ??= []).push(season);
+  const pct = (v) => `${Math.abs(v)}% ${v < 0 ? "lower" : "higher"}`;
+  const parts = Object.entries(by).map(([v, seasons]) => `${seasons.join(", ")} income ${pct(Number(v))}`);
+  if (Number(state.ohAdjPct)) parts.push(`budgeted overheads ${pct(Number(state.ohAdjPct))}`);
+  if (!parts.length) return "";
+  // The engine leaves costs as entered when income is cut: same groups, less money.
+  const cuts = Object.keys(by).map(Number);
+  const revenue = cuts.every((v) => v < 0) ? "less revenue" : cuts.every((v) => v > 0) ? "more revenue" : "different revenue";
+  const costs = !cuts.length ? "Program costs and revenue have not been adjusted."
+    : Number(state.ohAdjPct) ? "Program costs have not been adjusted."
+    : `Costs have not been adjusted: this only assumes ${revenue}.`;
+  return `${parts.join("; ")}. ${costs}`;
+}
+
 async function exportPdf() {
   const f = displayForecast();
   const startYear = state.exportFy ?? f.fiscalYearStartYear;
@@ -428,6 +445,8 @@ async function exportPdf() {
       // Unsaved edits are what's on screen, so they are what gets exported —
       // but stamped, so a draft never circulates as the agreed forecast.
       draft: state.dirty,
+      // View-only, but it changes every figure, so the file has to say so.
+      stress: stressText(),
     });
   } catch (err) {
     state.error = `PDF export failed: ${err.message}`;

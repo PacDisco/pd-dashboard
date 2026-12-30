@@ -147,6 +147,23 @@ const text = async (fyValue) => {
   check(/No programs depart in FY 2027\/28\. None are entered yet/.test(txt), "and says nothing is entered");
 }
 
+/* A stress test changes every figure, so the file has to say it is one. */
+{
+  await page.click('button[data-tab="forecast"]');
+  const cut = page.locator("[data-incinput]").first();
+  const season = await cut.getAttribute("data-incinput");
+  await cut.evaluate((e) => { e.closest("details")?.setAttribute("open", ""); });
+  await cut.fill("-10"); await cut.dispatchEvent("change");
+  const { name, path, txt } = await text(2026);
+  check(/-STRESS-TEST\.pdf$/.test(name), `a stress test is in the file name (${name})`);
+  check(txt.includes(`STRESS TEST, not the forecast: ${season} income 10% lower. Costs have not been adjusted: this only assumes less revenue.`), "and on page 1, with what changed and that costs did not");
+  check((txt.match(/· STRESS TEST/g) ?? []).length >= 3, "and in every footer");
+  if (keepAt) await copyFile(path, join(keepAt, name));
+  await page.locator("[data-incinput]").first().fill("0");
+  await page.locator("[data-incinput]").first().dispatchEvent("change");
+  check(!/STRESS/.test((await text(2026)).name), "gone once the cut is cleared");
+}
+
 /* Unsaved edits export as a draft. */
 {
   await page.click('button[data-tab="programs"]');

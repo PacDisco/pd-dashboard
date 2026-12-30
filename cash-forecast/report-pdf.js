@@ -156,6 +156,9 @@ export async function buildCashFlowPdf(report, meta) {
 
   let y = header(doc, report, meta, entity);
 
+  if (meta.stress) {
+    y = banner(doc, y, C.warnSoft, C.warn, `STRESS TEST, not the forecast: ${meta.stress}`);
+  }
   if (meta.draft) {
     y = banner(doc, y, C.warnSoft, C.warn,
       "DRAFT — this report includes unsaved changes. Save the model and export again for a copy that matches the stored forecast.");
@@ -411,7 +414,7 @@ export async function buildCashFlowPdf(report, meta) {
     doc.setDrawColor(...C.line); doc.setLineWidth(0.2);
     doc.line(M, PAGE_H - 10, PAGE_W - M, PAGE_H - 10);
     doc.setFont("helvetica", "normal"); doc.setFontSize(7); doc.setTextColor(...C.faint);
-    doc.text(T(`${entity} · Cash flow report ${fy.label}${meta.draft ? " · DRAFT" : ""}`), M, PAGE_H - 6);
+    doc.text(T(`${entity} · Cash flow report ${fy.label}${meta.stress ? " · STRESS TEST" : ""}${meta.draft ? " · DRAFT" : ""}`), M, PAGE_H - 6);
     doc.text("Confidential — contains bank balances", PAGE_W / 2, PAGE_H - 6, { align: "center" });
     doc.text(`Page ${p} of ${pages}`, PAGE_W - M, PAGE_H - 6, { align: "right" });
   }
@@ -424,7 +427,7 @@ export async function exportCashFlowPdf(report, meta) {
   const doc = await buildCashFlowPdf(report, meta);
   const d = meta.generatedAt;
   const stamp = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  const filename = `PD-cash-flow-${report.fiscalYear.short}-${stamp}${meta.draft ? "-DRAFT" : ""}.pdf`;
+  const filename = `PD-cash-flow-${report.fiscalYear.short}-${stamp}${meta.stress ? "-STRESS-TEST" : ""}${meta.draft ? "-DRAFT" : ""}.pdf`;
   doc.save(filename);
   return filename;
 }
