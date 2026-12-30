@@ -696,6 +696,7 @@ export function buildForecast(assumptions, actualsByMonth = {}, { today = new Da
         const schedule = supplierSchedule(groups, assumptions.timingData?.suppliers, {
             closedThrough: assumptions.actualsThroughMonth || null,
             adjust: assumptions.timing.adjustSuppliers !== false,
+            completed: assumptions.timing.completedSuppliers ?? [],
         });
         for (const source of [schedule.planned, schedule.actual]) {
             for (const [key, amount] of Object.entries(source)) {

@@ -128,6 +128,12 @@ Until a year qualifies, the starting curves in `timing.mjs` are used. Summer
 suppliers have no measured curve: Summer falls inside Fall's run-up, so it can
 only be separated by Season tags in Xero.
 
+**Marking a season complete.** Programs & pax or Payment rules tab, Suppliers table: once every month a
+season normally pays in has passed, **Mark complete** appears beside what is
+left. The unspent plan stops being forecast; the program costs and what was paid
+don't change. Saved with the model (`timing.completedSuppliers`), with a Reopen
+button. Without it, the leftover clears by itself one month later.
+
 **Early and late.** What has been paid comes off the season's total, and only
 the rest is forecast, over the months that are left.
 

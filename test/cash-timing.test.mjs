@@ -141,6 +141,32 @@ test("a bill a month late is still forecast; after that the season is taken as f
   assert.equal(later.status[0].remaining, 0);
 });
 
+test("a season marked complete under budget forecasts nothing more; others are untouched", () => {
+  const fall = { name: "Fall 2026", season: "Fall", year: 2026, total: 911_102, start: "2026-09", points: BASELINE_SUPPLIERS.Fall };
+  const monthly = { "2026-07": 60_000, "2026-08": 110_000, "2026-09": 330_000, "2026-10": 250_000, "2026-11": 88_165 };
+  const run = (completed, m = monthly) => supplierSchedule([fall, spring], { monthly: m, last: "2026-11", paidBySeason: { "Fall 2026": m } }, { closedThrough: "2026-10", completed });
+  const open = run([]), shut = run(["Fall 2026"]);
+  near(open.status[0].remaining, 72_937, "left over before");
+  near(open.planned["2026-12"] - shut.planned["2026-12"], 72_937, "December drops by exactly that");
+  assert.equal(shut.status[0].remaining, 0);
+  assert.equal(shut.status[0].completed, true);
+  near(shut.status[0].paid, 838_165, "paid is still shown");
+  near(shut.planned["2026-10"], open.planned["2026-10"], "locked months keep the plan");
+  assert.deepEqual(shut.actual, open.actual);
+  assert.deepEqual(shut.status[1], open.status[1]);
+  const gap = { ...monthly }; delete gap["2026-08"];
+  assert.equal(run(["Fall 2026"], gap).status[0].remaining, 0, "even with a Xero month missing");
+});
+
+test("completed seasons are validated, and reach the forecast", () => {
+  const m = model(); m.timing.completedSuppliers = ["Fall 2026"];
+  assert.equal(validateAssumptions(m).ok, true, validateAssumptions(m).error);
+  m.timing.completedSuppliers = ["everything"];
+  assert.equal(validateAssumptions(m).ok, false);
+  const done = model(); done.timing.completedSuppliers = ["Spring 2027"];
+  near(buildForecast(done, closedMonths, { today: TODAY }).months.reduce((s, x) => s + x.programCostsOut, 0), 0, "nothing left to pay");
+});
+
 test("a missing Xero month turns the adjustment off rather than inventing a late payment", () => {
   const s = supplierSchedule([spring], { monthly: { "2027-01": 15_000 }, last: "2027-01", paidBySeason: null }, { closedThrough: "2026-11" });
   assert.equal(s.status[0].paid, null);

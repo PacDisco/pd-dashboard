@@ -803,24 +803,29 @@ function trackingNote(f) {
   const t = f.timing;
   if (!t) return "";
   // Finished seasons drop off once nothing more is due.
-  const live = (r) => r.paid === null || r.remaining > 0 || r.expected < r.planned * 0.999;
+  const live = (r) => !r.completed && (r.paid === null || r.remaining > 0 || r.expected < r.planned * 0.999);
+  // Offered once every month the season normally pays in has passed.
+  const canComplete = (r) => state.canEdit && r.paid !== null && r.remaining > 0 && r.expected >= r.planned * 0.999;
+  const name = (r) => `${r.season} ${r.year}`;
+  const done = t.suppliers.filter((r) => r.completed);
   const verdict = (r) => {
     if (r.paid === null) return "not adjusted";
     const gap = r.paid - r.expected;
     if (Math.abs(gap) < Math.max(1, r.planned * 0.02)) return "on time";
     return `${money(Math.abs(gap))} ${gap > 0 ? "ahead" : "behind"}`;
   };
-  const table = (rows, unit) => rows.length ? `
+  const table = (rows, unit, closable = false) => rows.length ? `
     <div class="scroll" style="max-width:860px"><table class="cftable tracking">
       <thead><tr><th class="lab">Season</th><th>Planned</th><th>Expected by now</th><th>Paid so far</th><th>Against last year's pattern</th><th>Still to come</th></tr></thead>
-      <tbody>${rows.map((r) => `<tr><th class="lab">${escapeHtml(`${r.season} ${r.year}`)}</th><td>${money(r.planned)}</td><td>${r.expected === null ? "" : money(r.expected)}</td><td>${r.paid === null ? "" : money(r.paid)}</td><td>${verdict(r)}</td><td><b>${r.remaining === null ? money(r.planned) : money(r.remaining)}</b></td></tr>`).join("")}</tbody>
+      <tbody>${rows.map((r) => `<tr><th class="lab">${escapeHtml(`${r.season} ${r.year}`)}</th><td>${money(r.planned)}</td><td>${r.expected === null ? "" : money(r.expected)}</td><td>${r.paid === null ? "" : money(r.paid)}</td><td>${verdict(r)}</td><td><b>${r.remaining === null ? money(r.planned) : money(r.remaining)}</b>${closable && canComplete(r) ? `<br><button type="button" data-season-done="${escapeHtml(name(r))}">Mark complete</button>` : ""}</td></tr>`).join("")}</tbody>
     </table></div>` : `<p class="foot">No ${unit} season is still open.</p>`;
   const sup = state.timingData?.suppliers;
   return `
     <h3 style="margin-top:18px">Students <span class="stamp">USD · HubSpot</span></h3>
     ${table(t.students.filter(live), "student")}
     <h3 style="margin-top:18px">Suppliers <span class="stamp">NZD · Xero${sup?.last ? ` to ${escapeHtml(sup.last)}` : ""}</span></h3>
-    ${table(t.suppliers.filter(live), "supplier")}
+    ${table(t.suppliers.filter(live), "supplier", true)}
+    ${done.map((r) => `<p class="foot"><b>${escapeHtml(name(r))}</b> marked complete${r.paid === null ? "" : `: ${money(r.paid)} paid of ${money(r.planned)} planned`}. No more is forecast.${state.canEdit ? ` <button type="button" data-season-reopen="${escapeHtml(name(r))}">Reopen</button>` : ""}</p>`).join("")}
     <p class="foot">Only <b>still to come</b> is forecast. Early payments reduce it. Late ones move into the months that are left.${
       t.suppliers.some((r) => r.estimated) ? " Supplier payments are split between seasons by estimate, because too few carry a Season tag in Xero. Paying early and going over budget look the same here." : ""}</p>`;
 }
@@ -2540,6 +2545,14 @@ function wire() {
       touch();
     }));
 
+  const setSeasonDone = (season, on) => {
+    const t = state.assumptions.timing;
+    const rest = (t.completedSuppliers ?? []).filter((s) => s !== season);
+    t.completedSuppliers = on ? [...rest, season] : rest;
+    touch();
+  };
+  document.querySelectorAll("[data-season-done]").forEach((b) => b.addEventListener("click", () => setSeasonDone(b.dataset.seasonDone, true)));
+  document.querySelectorAll("[data-season-reopen]").forEach((b) => b.addEventListener("click", () => setSeasonDone(b.dataset.seasonReopen, false)));
   document.querySelectorAll("[data-timing]").forEach((input) =>
     input.addEventListener("change", (e) => {
       const { timing: side, season, offset } = e.target.dataset;

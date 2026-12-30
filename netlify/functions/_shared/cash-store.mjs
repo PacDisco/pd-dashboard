@@ -425,6 +425,9 @@ export function validateAssumptions(input) {
     if (typeof t !== "object" || !["auto", "manual"].includes(t.mode)) {
       return { ok: false, error: "timing.mode must be auto or manual" };
     }
+    if (t.completedSuppliers !== undefined && !(Array.isArray(t.completedSuppliers) && t.completedSuppliers.every((s) => /^(Fall|Spring|Summer) 20\d\d$/.test(s)))) {
+      return { ok: false, error: "timing.completedSuppliers must be a list like \"Fall 2026\"" };
+    }
     for (const [side, unit, lo, hi] of [["students", "monthsBefore", 0, 36], ["suppliers", "monthOffset", -24, 12]]) {
       for (const [season, curve] of Object.entries(t.manual?.[side] ?? {})) {
         if (!Array.isArray(curve) || curve.some((p) => !Number.isInteger(p?.[unit]) || p[unit] < lo || p[unit] > hi

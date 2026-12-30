@@ -261,11 +261,13 @@ export function spreadRemaining(remaining, points, fallback = null) {
  * labelled as one on the page.
  *
  * @param groups [{ name, season, year, total, start: "YYYY-MM", points: [{monthOffset, share}] }]
+ * @param completed season names ("Fall 2026") marked complete by hand: whatever
+ *   is left of the plan was saved, so nothing more is forecast for them.
  * @returns {{ planned: {key: amount}, actual: {key: amount}, status: object[], warnings: string[] }}
  *   planned: what the forecast should place in each month
  *   actual:  months not locked yet whose real Xero total is known, placed whole
  */
-export function supplierSchedule(groups, data, { closedThrough = null, adjust = true } = {}) {
+export function supplierSchedule(groups, data, { closedThrough = null, adjust = true, completed = [] } = {}) {
   const planned = {};
   const actual = {};
   const warnings = [];
@@ -303,13 +305,20 @@ export function supplierSchedule(groups, data, { closedThrough = null, adjust = 
     if (complete) {
       for (let k = first; k <= last; k = shiftKey(k, 1)) if (!(k in monthly)) { complete = false; break; }
     }
+    const done = completed.includes(g.name);
+    if (done && !complete) {
+      // Months not known to be paid stay out; locked months keep the plan.
+      for (const p of g.plan) if (closedThrough && p.key <= closedThrough) add(planned, p.key, g.total * p.share);
+      status.push({ season: g.season, year: g.year, planned: g.total, paid: null, expected: null, remaining: 0, completed: true });
+      continue;
+    }
     if (!complete) {
       for (const p of g.plan) add(planned, p.key, g.total * p.share);
       status.push({ season: g.season, year: g.year, planned: g.total, paid: null, expected: null, remaining: null });
       continue;
     }
     const soFar = Object.values(paid[g.name]).reduce((s, v) => s + v, 0);
-    const remaining = Math.max(0, g.total - soFar);
+    const remaining = done ? 0 : Math.max(0, g.total - soFar);
     const next = shiftKey(last, 1);
     // Locked months keep the plan, because the page shows it beside the actual.
     for (const p of g.plan) if (closedThrough && p.key <= closedThrough) add(planned, p.key, g.total * p.share);
@@ -319,8 +328,8 @@ export function supplierSchedule(groups, data, { closedThrough = null, adjust = 
     for (const s of placed) add(planned, s.key, s.amount);
     const expected = g.total * g.plan.filter((p) => p.key <= last).reduce((s, p) => s + p.share, 0);
     status.push({ season: g.season, year: g.year, planned: g.total, paid: soFar, expected,
-      remaining: placed.reduce((s, p) => s + p.amount, 0), estimated: !data.paidBySeason });
-    if (soFar > g.total * 1.05 && g.total > 0) {
+      remaining: placed.reduce((s, p) => s + p.amount, 0), estimated: !data.paidBySeason, ...(done ? { completed: true } : {}) });
+    if (!done && soFar > g.total * 1.05 && g.total > 0) {
       warnings.push(`${g.name}: suppliers have been paid about ${Math.round(soFar).toLocaleString("en-NZ")} NZD against ${Math.round(g.total).toLocaleString("en-NZ")} planned, so no more is forecast. If more bills are due, raise the costs on the Programs tab.`);
     }
   }
