@@ -226,8 +226,8 @@ The PDF is three pages, A4 landscape:
 2. The monthly table — the same rows as the Cash flow tab, plus a year column.
    Flow rows sum; balance rows show 31 March. Closed months are tinted, and
    forecast components inside them are italic, as on screen.
-3. Programs departing in the year with gross profit, the year's warnings, and
-   the basis of preparation.
+3. Programs departing in the year with gross profit, the data sources, and
+   the basis of preparation. The model's warnings stay on the dashboard.
 
 It exports **what the page is showing**. With unsaved edits that is the live
 preview, so the file is stamped DRAFT in its name, header and footer.

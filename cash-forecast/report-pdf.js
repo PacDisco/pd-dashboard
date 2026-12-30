@@ -311,7 +311,7 @@ export async function buildCashFlowPdf(report, meta) {
   }
   y = footnotes(doc, y, foot);
 
-  /* ---------------- page 3: programs, notes, basis ---------------- */
+  /* ---------------- page 3: programs, sources, basis ---------------- */
 
   doc.addPage();
   y = pageTitle(doc, "Programs departing in the year", `${report.programs.length} program${report.programs.length === 1 ? "" : "s"} · revenue and costs in NZD at the planning rate`);
@@ -364,15 +364,18 @@ export async function buildCashFlowPdf(report, meta) {
     ]);
   } else {
     doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(...C.muted);
-    doc.text(T(`No programs depart in ${fy.label}.`), M, y + 4);
+    doc.text(T(`No programs depart in ${fy.label}.${fy.noPrograms ? " None are entered yet, so the months show overheads only." : ""}`), M, y + 4);
     y += 10;
   }
 
-  /* Notes and basis of preparation, side by side.
+  /* Data sources and basis of preparation, side by side.
    *
    * Stacked, the basis paragraphs routinely spilled a few lines onto a page of
    * their own. Side by side they share the space under the programs table and
-   * move together, so neither is orphaned. */
+   * move together, so neither is orphaned.
+   *
+   * The model's warnings are not printed: they are for whoever maintains the
+   * model, and stay on the dashboard. */
   const basis = [
     `Fiscal year ${fy.range}. Figures are NZD unless marked USD.`,
     `Payments follow each season's pattern from the year before, less what has already been paid; revenue is recognised separately, in the months up to and including departure. The gap between the two is deferred revenue.`,
@@ -386,28 +389,19 @@ export async function buildCashFlowPdf(report, meta) {
   const leftW = CONTENT_W * 0.6 - gutter / 2;
   const rightX = M + leftW + gutter;
   const rightW = CONTENT_W - leftW - gutter;
-  const notes = report.notes.length ? report.notes : [{ level: "info", text: "No warnings for this year." }];
-  const notesH = notes.reduce((h, n) => h + noteHeight(doc, n, leftW), 0);
+  const sources = meta.sources ?? [];
+  const sourcesH = sources.reduce((h, r) => h + sourceHeight(doc, r, leftW), 0);
   const basisH = basis.reduce((h, b) => h + paragraphHeight(doc, b, rightW, 7.8), 0);
-  const blockH = 8 + Math.max(notesH, basisH);
+  const blockH = 8 + Math.max(sourcesH, basisH);
 
   y += 6;
   if (y + blockH > PAGE_H - 16) y = ensureSpace(doc, PAGE_H, blockH);
-  if (y + blockH <= PAGE_H - 16) {
-    subheading(doc, y, "Notes");
-    subheading(doc, y, "Basis of preparation", rightX);
-    let yl = y + 8; let yr = y + 8;
-    for (const n of notes) yl = noteLine(doc, yl, n, M, leftW);
-    for (const b of basis) yr = paragraph(doc, yr, b, C.ink, 7.8, rightX, rightW);
-    y = Math.max(yl, yr);
-  } else {
-    // More notes than a page holds: let them flow, basis after.
-    y = subheading(doc, y, "Notes");
-    for (const n of notes) { y = ensureSpace(doc, y, noteHeight(doc, n, CONTENT_W)); y = noteLine(doc, y, n); }
-    y = ensureSpace(doc, y + 4, 30);
-    y = subheading(doc, y, "Basis of preparation");
-    for (const b of basis) { y = ensureSpace(doc, y, 8); y = paragraph(doc, y, b, C.ink, 7.8); }
-  }
+  subheading(doc, y, "Data sources");
+  subheading(doc, y, "Basis of preparation", rightX);
+  let yl = y + 8; let yr = y + 8;
+  for (const r of sources) yl = sourceLine(doc, yl, r, M, leftW);
+  for (const b of basis) yr = paragraph(doc, yr, b, C.ink, 7.8, rightX, rightW);
+  y = Math.max(yl, yr);
 
   /* ---------------- running footer on every page ---------------- */
 
@@ -646,24 +640,26 @@ function paragraphHeight(doc, text, w, size) {
   return doc.splitTextToSize(pdfText(text), w).length * (size * 0.42) + 2;
 }
 
-function noteLine(doc, y, note, x = M, w = CONTENT_W) {
-  const ink = note.level === "warn" ? C.warn : C.topazDark;
-  doc.setFont("helvetica", "normal"); doc.setFontSize(8);
-  const wrapped = doc.splitTextToSize(pdfText(note.text), w - 6);
-  const h = wrapped.length * 3.4 + 2.4;
-  doc.setFillColor(...(note.level === "warn" ? C.warnSoft : C.topazSoft));
-  doc.rect(x, y, w, h, "F");
-  doc.setFillColor(...ink);
-  doc.rect(x, y, 0.9, h, "F");
-  doc.setTextColor(...C.ink);
-  doc.text(wrapped, x + 4, y + 3.8);
-  return y + h + 1.6;
+/** One "what / where from" row, ruled underneath like the tables. */
+function sourceLine(doc, y, row, x, w) {
+  const split = w * 0.42;
+  const { what, source, h } = sourceText(doc, row, w);
+  doc.setTextColor(...C.muted); doc.text(what, x, y + 3.6);
+  doc.setTextColor(...C.ink); doc.text(source, x + split, y + 3.6);
+  doc.setDrawColor(...C.line); doc.setLineWidth(0.15);
+  doc.line(x, y + h, x + w, y + h);
+  return y + h;
 }
 
-function noteHeight(doc, note, w) {
-  doc.setFont("helvetica", "normal"); doc.setFontSize(8);
-  return doc.splitTextToSize(pdfText(note.text), w - 6).length * 3.4 + 2.4 + 1.6;
+function sourceText(doc, row, w) {
+  const split = w * 0.42;
+  doc.setFont("helvetica", "normal"); doc.setFontSize(7.8);
+  const what = doc.splitTextToSize(pdfText(row.what), split - 4);
+  const source = doc.splitTextToSize(pdfText(row.source), w - split);
+  return { what, source, h: Math.max(what.length, source.length) * 3.3 + 2.2 };
 }
+
+const sourceHeight = (doc, row, w) => sourceText(doc, row, w).h;
 
 function ensureSpace(doc, y, need) {
   if (y + need <= PAGE_H - 16) return y;

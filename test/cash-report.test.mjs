@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { buildForecast } from "../cash-forecast/engine.mjs";
 import { seedAssumptions } from "../cash-forecast/seed.mjs";
 import { defaultAssumptions } from "../cash-forecast/model.mjs";
-import { fiscalYearsIn, fiscalYearReport } from "../cash-forecast/report.mjs";
+import { dataSources, fiscalYearsIn, fiscalYearReport } from "../cash-forecast/report.mjs";
 
 const near = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a} vs ${b}`);
 const sum = (xs) => xs.reduce((s, v) => s + v, 0);
@@ -166,6 +166,28 @@ const TODAY = { today: new Date("2026-10-12T00:00:00Z") };
   const bare = fiscalYearReport(f, 2026, { programs: [] });
   assert.ok(!bare.rows.some((x) => x.variance), "no variance row without a comparison run");
   console.log("✓ closed months carry a variance row and flag partial totals");
+}
+
+/* ---------- data sources ---------- */
+
+{
+  const f = buildForecast(seedAssumptions(2026), {}, TODAY);
+  const report = fiscalYearReport(f, 2026, { programs: [] });
+  const get = (over, what) => dataSources({ report, openingSource: "xero", students: true, suppliers: true,
+    overheadSources: Array(12).fill("budget"), fx: { source: "ECB via Frankfurter", asOf: "2026-10-09" }, ratePinned: false, ...over })
+    .find((r) => r.what.startsWith(what))?.source;
+  assert.equal(get({}, "Opening"), "Xero");
+  assert.equal(get({ openingSource: "typed" }, "Opening"), "Entered in the Cash Forecast dashboard");
+  assert.equal(get({}, "Student"), "HubSpot deals");
+  assert.match(get({ students: false }, "Student"), /Not loaded/);
+  assert.equal(get({}, "Overheads"), "Xero budget for forecast months");
+  assert.equal(get({ overheadSources: [...Array(8).fill("actual"), ...Array(3).fill("budget"), "typed"] }, "Overheads"),
+    "Xero profit and loss for closed months; Xero budget for forecast months; figures entered in the dashboard for 1 month");
+  assert.equal(get({ overheadSources: null }, "Overheads"), "Entered in the Cash Forecast dashboard");
+  assert.equal(get({}, "USD"), "European Central Bank reference rates, via Frankfurter, to 2026-10-09");
+  assert.equal(get({ ratePinned: true }, "USD"), "Entered in the Cash Forecast dashboard");
+  assert.equal(get({}, "Closed months"), undefined, "nothing closed, nothing claimed");
+  console.log("✓ data sources name what the model used, and nothing it did not");
 }
 
 console.log("\nCash report tests passed.");

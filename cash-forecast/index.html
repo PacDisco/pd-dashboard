@@ -92,6 +92,12 @@
   .warnings { list-style: none; margin: 14px 0 0; padding: 11px 15px; display: flex;
     flex-direction: column; gap: 5px; background: var(--warn-soft);
     border-left: 3px solid var(--warn); border-radius: 0 8px 8px 0; font-size: 13.5px; }
+  .notes { margin: 14px 0 0; }
+  .notes summary { display: inline-block; cursor: pointer; font-size: 13.5px; color: var(--warn); padding: 4px 0; }
+  .notes summary::before { content: "▸"; display: inline-block; width: 1.2em; }
+  .notes[open] summary::before { content: "▾"; }
+  .notes summary::-webkit-details-marker { display: none; }
+  .notes .warnings { margin-top: 6px; }
 
   /* tables
      NOTE: this class is `cftable`, not `grid`. Tailwind 2 ships a `.grid`

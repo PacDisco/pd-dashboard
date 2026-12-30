@@ -13,7 +13,7 @@
  */
 
 import { buildForecast } from "./engine.mjs";
-import { fiscalYearsIn, fiscalYearReport } from "./report.mjs";
+import { dataSources, fiscalYearsIn, fiscalYearReport } from "./report.mjs";
 import { loanSettings } from "./loans.mjs";
 import { SEASON_LIST, START_MONTH, monthIndex, seasonCurve } from "./timing.mjs";
 
@@ -56,6 +56,7 @@ const state = {
   loanData: null,
   studentsLoaded: false,
   studentsError: null,
+  notesOpen: false,   // the notes dropdown, kept across re-renders
   // Percentage applied to BUDGETED overhead months only, to compare the
   // forecast at budget with a heavier or lighter spend. View-only: not saved.
   ohAdjPct: 0,
@@ -414,6 +415,16 @@ async function exportPdf() {
       generatedBy: state.email,
       planningRate: f.totals.planningRate,
       planningRateLabel: RATE_LABELS[state.assumptions.planningRateSource || "manual"] ?? "pinned",
+      sources: dataSources({
+        report,
+        openingSource: state.openings?.source,
+        students: !!state.timingData?.students,
+        suppliers: !!state.timingData?.suppliers?.last,
+        overheadSources: (state.assumptions.overheadSource ?? "auto") !== "auto" ? null
+          : report.fiscalYear.isModelYear ? state.overheads?.sources : state.overheads?.forwardSources,
+        fx: state.fx,
+        ratePinned: (state.assumptions.planningRateSource || "manual") === "manual",
+      }),
       // Unsaved edits are what's on screen, so they are what gets exported —
       // but stamped, so a draft never circulates as the agreed forecast.
       draft: state.dirty,
@@ -445,15 +456,21 @@ function emptyState() {
   </div>`;
 }
 
+/**
+ * Notes about the model sit in a closed dropdown. Things that have failed, or
+ * are about to, stay on the page: a save error nobody opened is a lost edit.
+ */
 function warnings(f) {
-  const all = [...f.warnings];
-  if (!state.actuals) all.push("No Xero actuals yet — showing forecast only.");
+  const urgent = [];
+  if (!state.actuals) urgent.push("No Xero actuals yet — showing forecast only.");
   else if (state.actuals.tokenHealth?.needsAttention)
-    all.push(`Xero connection expires in ${state.actuals.tokenHealth.daysRemaining} days — re-authorise before then.`);
-  if (state.error) all.push(state.error);
-  if (state.studentsError) all.push(state.studentsError);
-  if (!all.length) return "";
-  return `<ul class="warnings">${all.map((w) => `<li>${escapeHtml(w)}</li>`).join("")}</ul>`;
+    urgent.push(`Xero connection expires in ${state.actuals.tokenHealth.daysRemaining} days — re-authorise before then.`);
+  if (state.error) urgent.push(state.error);
+  if (state.studentsError) urgent.push(state.studentsError);
+  const items = (list) => list.map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+  const n = f.warnings.length;
+  return (urgent.length ? `<ul class="warnings">${items(urgent)}</ul>` : "")
+    + (n ? `<details class="notes" id="modelnotes" ${state.notesOpen ? "open" : ""}><summary>${n} note${n === 1 ? "" : "s"} on this forecast</summary><ul class="warnings">${items(f.warnings)}</ul></details>` : "");
 }
 
 function tabs() {
@@ -2230,6 +2247,7 @@ function wire() {
     b.addEventListener("click", () => { state.tab = b.dataset.tab; render(); }));
 
   el("save")?.addEventListener("click", save);
+  el("modelnotes")?.addEventListener("toggle", (e) => { state.notesOpen = e.target.open; });
   el("exportpdf")?.addEventListener("click", exportPdf);
   el("pdffy")?.addEventListener("change", (e) => { state.exportFy = Number(e.target.value); });
   el("seed")?.addEventListener("click", seed);

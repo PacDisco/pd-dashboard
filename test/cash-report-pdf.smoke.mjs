@@ -79,11 +79,26 @@ await page.route("**/api/cash-forecast*", (route) => route.fulfill({
   status: 200, contentType: "application/json",
   body: JSON.stringify({
     assumptions, forecast, forecastOnly, actualsByMonth, canEdit: true,
+    timingData: { students: { curves: [], collected: { currency: "USD", bySeason: {}, byMonth: {} } } },
     email: "smoke@example.com", actuals: null, actualMonthsAvailable: ["2026-08"],
   }),
 }));
 
 await page.goto(pageUrl, { waitUntil: "networkidle" });
+
+/* The model's notes are folded away; opening them survives a re-render. */
+{
+  const list = page.locator("#modelnotes .warnings");
+  check(await page.locator("#modelnotes").count() === 1 && !(await list.isVisible()), "model notes start closed");
+  check(await page.locator(".warnings:visible", { hasText: "No Xero actuals yet" }).count() === 1, "things needing action stay visible");
+  await page.click("#modelnotes summary");
+  await page.click('button[data-tab="programs"]');
+  await page.click('button[data-tab="forecast"]');
+  check(await list.isVisible(), "opened notes stay open across tabs");
+  if (keepAt) await page.locator("#modelnotes").screenshot({ path: join(keepAt, "notes.png") });
+  await page.click("#modelnotes summary");
+  check(!(await list.isVisible()), "and close again");
+}
 
 const options = await page.locator("#pdffy option").allInnerTexts();
 check(options.length >= 2, `the picker offers the complete years (${options.join(" | ")})`);
@@ -113,6 +128,8 @@ const text = async (fyValue) => {
   check(/the latest closed month, Aug 26, is [\d,]+ (better than|worse than|in line with) forecast/.test(txt),
     "the latest variance is footnoted with its month, not printed as a year figure");
   check(/Programs departing in the year/.test(txt) && /NZA/.test(txt), "lists the year's programs");
+  check(/Data sources/.test(txt) && /HubSpot deals/.test(txt) && /Xero, through Aug 26/.test(txt), "names the data sources");
+  check(!/^\s*Notes\b/m.test(txt) && !/goes negative in/.test(txt), "the model's warnings are not printed");
   check(/Page 1 of \d/.test(txt) && /Confidential/.test(txt), "has the running footer");
   check(!/undefined|NaN|Infinity/.test(txt), "no undefined or NaN anywhere");
   const closing = Math.round(forecast.months[11].baseClosing);
@@ -127,7 +144,7 @@ const text = async (fyValue) => {
   const { name, txt } = await text(2027);
   check(/FY27-28/.test(name), `second year named for itself (${name})`);
   check(/FY 2027\/28/.test(txt) && /Apr 27/.test(txt), "second year shows its own months");
-  check(/No programs are entered for FY 2027\/28/.test(txt), "and says nothing is entered");
+  check(/No programs depart in FY 2027\/28\. None are entered yet/.test(txt), "and says nothing is entered");
 }
 
 /* Unsaved edits export as a draft. */

@@ -293,6 +293,44 @@ function fmtPlain(n) {
   return Math.round(n).toLocaleString("en-NZ");
 }
 
+/**
+ * Where the figures came from, for the end of the report: [{ what, source }].
+ * Built from what the model actually used, so a typed overhead or a pinned rate
+ * is never credited to Xero or the ECB.
+ *
+ * @param x.report          a fiscalYearReport
+ * @param x.openingSource   "xero" or anything else for typed
+ * @param x.students        true when HubSpot payments were loaded
+ * @param x.suppliers       true when Xero supplier months were loaded
+ * @param x.overheadSources twelve of "actual" | "budget" | "typed", April first
+ * @param x.fx              { source, asOf } of the rate series, or null
+ * @param x.ratePinned      the planning rate was typed in
+ */
+export function dataSources({ report, openingSource, students, suppliers, overheadSources, fx, ratePinned }) {
+  const s = report.summary;
+  const out = [];
+  if (report.fiscalYear.isModelYear) {
+    out.push({ what: "Opening balances", source: openingSource === "xero" ? "Xero" : "Entered in the Cash Forecast dashboard" });
+  }
+  if (s.actualMonths) out.push({ what: "Closed months: bank balances, cash in and out", source: `Xero, through ${s.actualsThrough}` });
+  out.push({ what: "Programs: departures, pax, prices and costs", source: "Entered in the Cash Forecast dashboard" });
+  out.push({ what: "Student payments received", source: students ? "HubSpot deals" : "Not loaded; the planned pattern is used" });
+  out.push({ what: "Supplier payments made", source: suppliers ? "Xero, cost of sales on a cash basis" : "Not loaded; the planned pattern is used" });
+  const n = (k) => (overheadSources ?? []).filter((x) => x === k).length;
+  const oh = [n("actual") && "Xero profit and loss for closed months", n("budget") && "Xero budget for forecast months",
+    n("typed") && `figures entered in the dashboard${n("actual") || n("budget") ? ` for ${n("typed")} month${n("typed") === 1 ? "" : "s"}` : ""}`].filter(Boolean);
+  const ohText = oh.length ? oh.join("; ") : "Entered in the Cash Forecast dashboard";
+  out.push({ what: "Overheads", source: ohText[0].toUpperCase() + ohText.slice(1) });
+  out.push({ what: "Capital and tax", source: "Entered in the Cash Forecast dashboard" });
+  if (report.rows.some((r) => r.label === "Paid back to Unearthed")) {
+    out.push({ what: "Unearthed loan", source: "Balance from Xero; planned repayments from Xero or the dashboard" });
+  }
+  const ecb = /ECB/.test(fx?.source ?? "");
+  out.push({ what: "USD to NZD planning rate", source: ratePinned || !fx ? "Entered in the Cash Forecast dashboard"
+    : `${ecb ? "European Central Bank reference rates, via Frankfurter" : fx.source}${fx.asOf ? `, to ${fx.asOf}` : ""}` });
+  return out;
+}
+
 /** "12 October 2026" — for the report header, from a Date. */
 export function longDate(d) {
   return `${d.getDate()} ${MONTHS_LONG[d.getMonth()]} ${d.getFullYear()}`;
