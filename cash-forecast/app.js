@@ -13,7 +13,7 @@
  */
 
 import { buildForecast } from "./engine.mjs";
-import { dataSources, fiscalYearsIn, fiscalYearReport } from "./report.mjs";
+import { dataSources, fiscalYearsIn, fiscalYearReport, loanMention } from "./report.mjs";
 import { loanSettings } from "./loans.mjs";
 import { SEASON_LIST, START_MONTH, monthIndex, seasonCurve } from "./timing.mjs";
 
@@ -424,6 +424,7 @@ async function exportPdf() {
       programs: state.assumptions.programs ?? [],
       buffer: state.assumptions.baseMinimumBuffer ?? 0,
     });
+    const loanNote = loanMention(report, f.loan, state.loanData);
     // Loaded on first use: the PDF library is ~450 KB and most visits never
     // export anything.
     const { exportCashFlowPdf } = await import("./report-pdf.js");
@@ -432,8 +433,10 @@ async function exportPdf() {
       generatedBy: state.email,
       planningRate: f.totals.planningRate,
       planningRateLabel: RATE_LABELS[state.assumptions.planningRateSource || "manual"] ?? "pinned",
+      loanNote,
       sources: dataSources({
         report,
+        loanNote,
         openingSource: state.openings?.source,
         students: !!state.timingData?.students,
         suppliers: !!state.timingData?.suppliers?.last,

@@ -189,7 +189,10 @@ export async function buildCashFlowPdf(report, meta) {
   doc.text(T("NZD account by month"), M, y);
   doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(...C.faint);
   doc.text(T("Closing balance, NZD. Shaded months are closed and use Xero actuals."), M + 42, y);
-  chart(doc, report.chart, M, y + 3, CONTENT_W, PAGE_H - M - 10 - (y + 3));
+  // A known debt the balances leave out sits under them, not three pages on.
+  const loanH = meta.loanNote ? 7 : 0;
+  chart(doc, report.chart, M, y + 3, CONTENT_W, PAGE_H - M - 10 - (y + 3) - loanH);
+  if (meta.loanNote) paragraph(doc, PAGE_H - M - 10 - loanH + 2, meta.loanNote, C.ink, 8.5);
 
   /* ---------------- page 2: the monthly table ---------------- */
 

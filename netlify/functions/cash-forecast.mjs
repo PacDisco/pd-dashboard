@@ -27,6 +27,7 @@ import { loadRateSummary, planningRate } from "./_shared/cash-fx.mjs";
 import { fiscalMonthKeys } from "./_shared/cash-xero.mjs";
 import { loadTimingData } from "./_shared/cash-timing-data.mjs";
 import { loadLoan } from "./_shared/cash-loan.mjs";
+import { loanSettings } from "../../cash-forecast/loans.mjs";
 import { buildForecast } from "../../cash-forecast/engine.mjs";
 
 export default async (req) => {
@@ -129,6 +130,9 @@ export default async (req) => {
   const effective = {
     ...assumptions,
     timingData,
+    // Defaults, as the page applies them: without this a model saved before the
+    // loan existed left its repayments out here and in on the page.
+    loan: loanSettings(assumptions),
     loanData,
     openingBalances: openings.balances,
     // Passed through purely so a warning about the opening balance can say

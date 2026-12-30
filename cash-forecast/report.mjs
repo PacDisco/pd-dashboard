@@ -294,6 +294,39 @@ function fmtPlain(n) {
 }
 
 /**
+ * One sentence on the loan from Unearthed, or null when there is nothing the
+ * table does not already show. Repayments ticked "In cash flow" are rows in the
+ * table; whatever is not ticked is still owed, and a balance that leaves out a
+ * known debt has to say so.
+ *
+ * @param loan     forecast.loan, null when Xero gave no balance
+ * @param loanData { owed, asOf, error } as last read
+ */
+export function loanMention(report, loan, loanData) {
+  const n = (v) => `NZD ${fmtPlain(v)}`;
+  const asOf = loanData?.asOf ? `, ${longDate(new Date(loanData.asOf))}` : "";
+  const none = "Repaying it is not included in this cash flow.";
+  if (!loan) {
+    if (!Number.isFinite(loanData?.owed)) return "Loan from Unearthed: the balance could not be read from Xero, so it is not in these figures.";
+    // A forecast run without the loan. Zero or less is not a debt.
+    const owed = loanData.owed + (loanData.billed ?? 0);
+    return owed >= 0.5 ? `Loan from Unearthed: ${n(owed)} still owed (Xero${asOf}). ${none}` : null;
+  }
+  const keys = new Set(report.columns.map((c) => c.key));
+  const counted = [...loan.upcoming, ...loan.rows].filter((r) => r.counted > 0);
+  const inYear = counted.filter((r) => keys.has(r.month)).reduce((s, r) => s + r.counted, 0);
+  const elsewhere = loan.included - inYear;
+  if (loan.outstanding < 0.5 && elsewhere < 0.5) return null;
+  const parts = [`Loan from Unearthed: ${n(loan.owed)} still owed (Xero${asOf}).`];
+  if (inYear >= 0.5) parts.push(`${n(inYear)} of it is repaid in this cash flow.`);
+  if (elsewhere >= 0.5) parts.push(`${n(elsewhere)} is planned for a different year.`);
+  if (loan.outstanding >= 0.5) {
+    parts.push(inYear >= 0.5 || elsewhere >= 0.5 ? `${n(loan.outstanding)} has no repayment in the forecast.` : none);
+  }
+  return parts.join(" ");
+}
+
+/**
  * Where the figures came from, for the end of the report: [{ what, source }].
  * Built from what the model actually used, so a typed overhead or a pinned rate
  * is never credited to Xero or the ECB.
@@ -304,9 +337,10 @@ function fmtPlain(n) {
  * @param x.suppliers       true when Xero supplier months were loaded
  * @param x.overheadSources twelve of "actual" | "budget" | "typed", April first
  * @param x.fx              { source, asOf } of the rate series, or null
+ * @param x.loanNote        loanMention(), when the report carries one
  * @param x.ratePinned      the planning rate was typed in
  */
-export function dataSources({ report, openingSource, students, suppliers, overheadSources, fx, ratePinned }) {
+export function dataSources({ report, openingSource, students, suppliers, overheadSources, fx, ratePinned, loanNote = null }) {
   const s = report.summary;
   const out = [];
   if (report.fiscalYear.isModelYear) {
@@ -322,7 +356,7 @@ export function dataSources({ report, openingSource, students, suppliers, overhe
   const ohText = oh.length ? oh.join("; ") : "Entered in the Cash Forecast dashboard";
   out.push({ what: "Overheads", source: ohText[0].toUpperCase() + ohText.slice(1) });
   out.push({ what: "Capital and tax", source: "Entered in the Cash Forecast dashboard" });
-  if (report.rows.some((r) => r.label === "Paid back to Unearthed")) {
+  if (loanNote || report.rows.some((r) => /Unearthed/.test(r.label ?? ""))) {
     out.push({ what: "Unearthed loan", source: "Balance from Xero; planned repayments from Xero or the dashboard" });
   }
   const ecb = /ECB/.test(fx?.source ?? "");

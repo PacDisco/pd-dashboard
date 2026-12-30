@@ -170,7 +170,8 @@ ticked is outstanding. Paid out includes costs met for Unearthed, not only trans
 
 705 is an asset account, so Pacific Discovery owing money shows in Xero as a
 negative balance. If the balance moves without a bank payment, the panel names the
-month: that is usually a journal. Tests: `node test/cash-loan.test.mjs`.
+month: that is usually a journal. The PDF report says under the page 1 chart what is
+still owed but not in the cash flow; ticked repayments are rows in its table instead. Tests: `node test/cash-loan.test.mjs`.
 
 ## Treasury
 

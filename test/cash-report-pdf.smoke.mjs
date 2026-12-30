@@ -79,6 +79,7 @@ await page.route("**/api/cash-forecast*", (route) => route.fulfill({
   status: 200, contentType: "application/json",
   body: JSON.stringify({
     assumptions, forecast, forecastOnly, actualsByMonth, canEdit: true,
+    loanData: { owed: 45_000, billed: 0, name: "Loan - Unearthed", code: "705", asOf: "2026-10-12T00:00:00Z", recorded: [], upcoming: [], history: [], monthsRead: [], monthsMissing: [] },
     timingData: { students: { curves: [], collected: { currency: "USD", bySeason: {}, byMonth: {} } } },
     email: "smoke@example.com", actuals: null, actualMonthsAvailable: ["2026-08"],
   }),
@@ -130,6 +131,7 @@ const text = async (fyValue) => {
   check(/Programs departing in the year/.test(txt) && /NZA/.test(txt), "lists the year's programs");
   check(/Data sources/.test(txt) && /HubSpot deals/.test(txt) && /Xero, through Aug 26/.test(txt), "names the data sources");
   check(!/^\s*Notes\b/m.test(txt) && !/goes negative in/.test(txt), "the model's warnings are not printed");
+  check(/Loan from Unearthed: NZD 45,000 still owed \(Xero, 12 October 2026\)\. Repaying it is not included/.test(txt.split("Page 1 of")[0]), "page 1 mentions the loan the cash flow leaves out");
   check(/Page 1 of \d/.test(txt) && /Confidential/.test(txt), "has the running footer");
   check(!/undefined|NaN|Infinity/.test(txt), "no undefined or NaN anywhere");
   const closing = Math.round(forecast.months[11].baseClosing);

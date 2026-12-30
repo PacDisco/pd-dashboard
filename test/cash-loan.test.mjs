@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { loanSettings, planRepayments } from "../cash-forecast/loans.mjs";
 import { buildForecast } from "../cash-forecast/engine.mjs";
 import { defaultAssumptions } from "../cash-forecast/model.mjs";
-import { fiscalYearReport } from "../cash-forecast/report.mjs";
+import { dataSources, fiscalYearReport, loanMention } from "../cash-forecast/report.mjs";
 import { accountBalances, fetchLoan, loanMovements } from "../netlify/functions/_shared/cash-loan.mjs";
 import { validateAssumptions } from "../netlify/functions/_shared/cash-store.mjs";
 
@@ -27,6 +27,21 @@ await test("a repayment already in Xero is in the cash flow without a tick", () 
   assert.equal(at(f, "2026-12").loanRepaid, 20_000);
   assert.equal(at(f, "2026-12").cashOut, 20_000);
   assert.equal(f.loan.outstanding, 45_000, "and what is left is outstanding");
+});
+
+await test("the report mentions what is owed and not in the cash flow, and stops once it is all ticked", () => {
+  const data = { ...DATA, asOf: "2026-12-30T01:00:00Z" };
+  const say = (loan, year = 2026) => { const f = forecast(loan, data); return loanMention(fiscalYearReport(f, year, { programs: [] }), f.loan, data); };
+  assert.equal(say(undefined), "Loan from Unearthed: NZD 45,000 still owed (Xero, 30 December 2026). Repaying it is not included in this cash flow.");
+  assert.equal(say({ repayments: [r("2027-02", 10_000, false)], ticked: {} }), say(undefined), "added but not ticked changes nothing");
+  assert.match(say({ repayments: [r("2027-02", 10_000)], ticked: {} }), /NZD 10,000 of it is repaid in this cash flow\. NZD 35,000 has no repayment in the forecast\.$/);
+  assert.equal(say({ repayments: [r("2027-02", null)], ticked: {} }), null, "all in the table already");
+  assert.match(say({ repayments: [r("2027-06", null)], ticked: {} }), /NZD 45,000 is planned for a different year\.$/);
+  const f = forecast(undefined, null), report = fiscalYearReport(f, 2026, { programs: [] });
+  assert.match(loanMention(report, f.loan, null), /could not be read from Xero/);
+  assert.equal(loanMention(report, null, data), say(undefined), "a forecast run without the loan still mentions it");
+  assert.equal(loanMention(report, null, { owed: -5_000 }), null, "Unearthed owing Pacific Discovery is not a debt");
+  assert.ok(dataSources({ report, loanNote: "x" }).some((x) => x.what === "Unearthed loan"));
 });
 
 await test("one in a locked month is left to the bank figures", () => {
